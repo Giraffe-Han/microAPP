@@ -1,23 +1,40 @@
 /**
  * 管理相关路由
+ * 权限统一按权限点校验（见 permissions.js），数据按账号的服务范围过滤
  */
 const express = require('express');
 const bcrypt = require('bcryptjs');
-const { randomUUID, randomInt } = require('crypto');
+const { randomUUID } = require('crypto');
 const XLSX = require('xlsx');
-const { config } = require('../config');
 const { logger } = require('../logger');
 const {
   readUsersDB, writeUsersDB,
   readApplicationsDB, writeApplicationsDB,
-  readCasesDB, writeCasesDB,
+  readCasesDB,
   readServicesConfig, writeServicesConfig,
   readReviewsDB, writeReviewsDB,
-  readAccountRequestsDB, writeAccountRequestsDB
+  readAccountRequestsDB, writeAccountRequestsDB,
+  readAuditLogsDB
 } = require('../storage');
-const { authRequired, roleRequired } = require('../middleware/auth');
+const { authRequired, permissionRequired } = require('../middleware/auth');
 const { sanitizeBody, requireFields, validateQuery } = require('../middleware/validation');
 const { asyncHandler } = require('../middleware/error');
+const {
+  ROLES,
+  getRoleLevel,
+  hasPermission,
+  getServiceScopes,
+  canAccessService,
+  filterByServiceScope,
+  canManageUser,
+  canAssignRole,
+  getAssignableRoles,
+  getPermissionCatalog,
+  toPublicUser
+} = require('../permissions');
+const { audit, AUDIT_ACTIONS } = require('../audit');
+const { listServiceOptions, applyRole, roleSnapshot, changeUserRole } = require('../userRoles');
+const { validatePassword, generateTempPassword } = require('../passwordPolicy');
 
 const router = express.Router();
 
@@ -27,28 +44,22 @@ router.use(authRequired);
 /**
  * 获取仪表板统计数据
  */
-router.get('/stats', asyncHandler(async (req, res) => {
+router.get('/stats', permissionRequired('dashboard:view'), asyncHandler(async (req, res) => {
   const [applications, users, cases] = await Promise.all([
     readApplicationsDB(),
     readUsersDB(),
     readCasesDB()
   ]);
 
-  let filteredApplications = applications;
-
-  // 根据角色过滤数据
-  if (req.user.role === 'dsl_admin') {
-    filteredApplications = applications.filter(app => app.serviceId === '13');
-  } else if (req.user.role === 'study_admin') {
-    filteredApplications = applications.filter(app => app.serviceId === '9');
-  }
+  // 根据数据范围过滤
+  const filteredApplications = filterByServiceScope(applications, req.user);
 
   const stats = {
     totalOrders: filteredApplications.length,
     pendingOrders: filteredApplications.filter(app => app.status === '待处理').length,
     processingOrders: filteredApplications.filter(app => app.status === '处理中').length,
     completedOrders: filteredApplications.filter(app => app.status === '已完成').length,
-    totalUsers: users.length,
+    totalUsers: hasPermission(req.user, 'user:read') ? users.length : 0,
     totalCases: cases.length,
     recentOrders: filteredApplications
       .sort((a, b) => new Date(b.createTime) - new Date(a.createTime))
@@ -64,7 +75,7 @@ router.get('/stats', asyncHandler(async (req, res) => {
 /**
  * 获取申请列表
  */
-router.get('/applications', validateQuery({
+router.get('/applications', permissionRequired('application:read'), validateQuery({
   page: { type: 'number', min: 1 },
   limit: { type: 'number', min: 1, max: 100 },
   status: { type: 'string' },
@@ -72,14 +83,8 @@ router.get('/applications', validateQuery({
 }), asyncHandler(async (req, res) => {
   const { page = 1, limit = 20, status, serviceId } = req.query;
 
-  let applications = await readApplicationsDB();
-
-  // 根据角色过滤
-  if (req.user.role === 'dsl_admin') {
-    applications = applications.filter(app => app.serviceId === '13');
-  } else if (req.user.role === 'study_admin') {
-    applications = applications.filter(app => app.serviceId === '9');
-  }
+  // 根据数据范围过滤
+  let applications = filterByServiceScope(await readApplicationsDB(), req.user);
 
   // 状态筛选
   if (status) {
@@ -114,7 +119,7 @@ router.get('/applications', validateQuery({
 /**
  * 更新申请状态
  */
-router.post('/applications/:id', sanitizeBody, asyncHandler(async (req, res) => {
+router.post('/applications/:id', sanitizeBody, permissionRequired('application:manage'), asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { status, remark } = req.body;
 
@@ -130,15 +135,8 @@ router.post('/applications/:id', sanitizeBody, asyncHandler(async (req, res) => 
 
   const app = applications[appIndex];
 
-  // 权限检查
-  if (req.user.role === 'dsl_admin' && app.serviceId !== '13') {
-    return res.status(403).json({
-      success: false,
-      message: '无权操作此申请'
-    });
-  }
-
-  if (req.user.role === 'study_admin' && app.serviceId !== '9') {
+  // 数据范围检查
+  if (!canAccessService(req.user, app.serviceId)) {
     return res.status(403).json({
       success: false,
       message: '无权操作此申请'
@@ -159,6 +157,11 @@ router.post('/applications/:id', sanitizeBody, asyncHandler(async (req, res) => 
     status,
     adminId: req.user.id
   });
+  audit(req, 'application.update', {
+    targetType: 'application',
+    targetId: id,
+    detail: { serviceId: app.serviceId, from: app.status, to: applications[appIndex].status }
+  });
 
   res.json({
     success: true,
@@ -169,15 +172,9 @@ router.post('/applications/:id', sanitizeBody, asyncHandler(async (req, res) => 
 /**
  * 导出申请为 Excel
  */
-router.get('/applications/export', asyncHandler(async (req, res) => {
-  let applications = await readApplicationsDB();
-
-  // 根据角色过滤
-  if (req.user.role === 'dsl_admin') {
-    applications = applications.filter(app => app.serviceId === '13');
-  } else if (req.user.role === 'study_admin') {
-    applications = applications.filter(app => app.serviceId === '9');
-  }
+router.get('/applications/export', permissionRequired('application:export'), asyncHandler(async (req, res) => {
+  // 根据数据范围过滤
+  const applications = filterByServiceScope(await readApplicationsDB(), req.user);
 
   // 准备导出数据
   const exportData = applications.map(app => ({
@@ -203,28 +200,62 @@ router.get('/applications/export', asyncHandler(async (req, res) => {
     count: applications.length,
     adminId: req.user.id
   });
+  audit(req, 'application.export', { targetType: 'application', detail: { count: applications.length } });
 
   res.send(buffer);
 }));
 
 /**
+ * 角色定义、当前账号可分配的角色与权限、可选服务范围（用户管理页使用）
+ */
+router.get('/roles', permissionRequired('user:read'), asyncHandler(async (req, res) => {
+  const roles = Object.entries(ROLES).map(([role, def]) => ({
+    role,
+    label: def.label,
+    level: def.level,
+    legacy: !!def.legacy,
+    defaultScopes: def.defaultScopes
+  }));
+
+  res.json({
+    success: true,
+    data: {
+      roles,
+      assignable: getAssignableRoles(req.user),
+      permissions: getPermissionCatalog(req.user),
+      services: await listServiceOptions()
+    }
+  });
+}));
+
+/**
  * 获取用户列表
  */
-router.get('/users', roleRequired(['admin']), asyncHandler(async (req, res) => {
+router.get('/users', permissionRequired('user:read'), asyncHandler(async (req, res) => {
   const users = await readUsersDB();
   const keyword = String(req.query.keyword || '').trim().toLowerCase();
+  const role = String(req.query.role || '').trim();
 
-  // 清理敏感信息
-  const safeUsers = users.map(u => {
-    const { password, passwordHash, refreshToken, refreshTokenExpiresAt, wxSessionKey, ...safe } = u;
-    return safe;
-  });
+  // 清理敏感信息，并标注当前账号能否管理该用户（前端据此显示操作按钮）
+  const safeUsers = users.map(u => ({
+    ...toPublicUser(u),
+    manageable: u.id !== req.user.id && canManageUser(req.user, u)
+  }));
 
   // 账号找回场景下按手机号/姓名/用户名检索
-  const filtered = keyword
+  let filtered = keyword
     ? safeUsers.filter(u => [u.phone, u.name, u.username]
       .some(field => String(field || '').toLowerCase().includes(keyword)))
     : safeUsers;
+
+  if (role === 'backend') {
+    filtered = filtered.filter(u => u.roleLevel > 0);
+  } else if (role && ROLES[role]) {
+    filtered = filtered.filter(u => (u.role || 'user') === role);
+  }
+
+  // 后台账号排在前面
+  filtered.sort((a, b) => (b.roleLevel || 0) - (a.roleLevel || 0));
 
   res.json({
     success: true,
@@ -233,82 +264,101 @@ router.get('/users', roleRequired(['admin']), asyncHandler(async (req, res) => {
 }));
 
 /**
- * 更新用户角色
+ * 新建后台账号（root/平台管理员使用）
+ * 账号为登录名（手机号或用户名），密码由系统生成并仅在本次响应中返回一次，首次登录须修改
  */
-router.post('/users/:id/role', sanitizeBody, requireFields('role'), roleRequired(['admin']), asyncHandler(async (req, res) => {
-  const { id } = req.params;
-  const { role } = req.body;
+router.post('/users', sanitizeBody, requireFields('account', 'role'), permissionRequired('role:assign'), asyncHandler(async (req, res) => {
+  const account = String(req.body.account || '').trim();
+  const name = String(req.body.name || '').trim();
+  const { role, serviceScopes, permissions } = req.body;
 
-  const allowedRoles = ['user', 'admin', 'dsl_admin', 'study_admin'];
-
-  if (!allowedRoles.includes(role)) {
-    return res.status(400).json({
-      success: false,
-      message: `无效的角色。允许的角色: ${allowedRoles.join(', ')}`
-    });
+  if (!/^[A-Za-z0-9_@.\-]{4,32}$/.test(account)) {
+    return res.status(400).json({ success: false, message: '登录账号需为4-32位字母、数字或 _ @ . -' });
+  }
+  if (!ROLES[role] || role === 'user') {
+    return res.status(400).json({ success: false, message: '请选择后台角色' });
+  }
+  if (!canAssignRole(req.user, role)) {
+    return res.status(403).json({ success: false, message: '无权创建该角色的账号' });
   }
 
   const users = await readUsersDB();
-  const userIndex = users.findIndex(u => u.id === id);
-
-  if (userIndex === -1) {
-    return res.status(404).json({
-      success: false,
-      message: '用户不存在'
-    });
+  if (users.some(u => u.phone === account || u.username === account)) {
+    return res.status(400).json({ success: false, message: '该账号已存在，可在列表中直接调整其角色' });
   }
 
-  // 防止修改超级管理员角色
-  if (users[userIndex].phone === config.admin.superAdminPhone && role !== 'admin') {
-    return res.status(403).json({
-      success: false,
-      message: '无法修改超级管理员角色'
-    });
+  const tempPassword = generateTempPassword();
+  const base = {
+    id: randomUUID(),
+    // 手机号格式的账号同时写入 phone，便于用户用手机号登录
+    phone: /^1[3-9]\d{9}$/.test(account) ? account : '',
+    username: account,
+    password: '',
+    passwordHash: await bcrypt.hash(tempPassword, 10),
+    name: name || account,
+    role: 'user',
+    avatar: '',
+    mustChangePassword: true,
+    createdBy: req.user.id,
+    createTime: new Date().toISOString()
+  };
+
+  const { user: created, error, status } = await applyRole(base, role, serviceScopes, permissions, req.user);
+  if (error) {
+    return res.status(status || 400).json({ success: false, message: error });
   }
 
-  const oldRole = users[userIndex].role;
-  users[userIndex].role = role;
-
+  users.push(created);
   await writeUsersDB(users);
 
-  logger.info('User role updated', {
-    userId: id,
-    oldRole,
-    newRole: role,
-    adminId: req.user.id
+  logger.info('Backend account created', { userId: created.id, role, adminId: req.user.id });
+  audit(req, 'user.create', {
+    targetType: 'user',
+    targetId: created.id,
+    detail: { account, ...roleSnapshot(created) }
   });
 
   res.json({
     success: true,
-    message: '角色更新成功'
+    message: '账号已创建，请将临时密码告知使用人，首次登录须修改密码',
+    data: toPublicUser(created),
+    // 明文密码不落库、不写日志，仅此处返回一次
+    password: tempPassword
   });
 }));
 
-// 临时密码字符集，剔除易混淆字符，便于管理员口述/转录给用户
-const TEMP_PASSWORD_CHARS = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789';
+/**
+ * 更新用户角色、数据范围与自定义权限
+ */
+router.post('/users/:id/role', sanitizeBody, requireFields('role'), permissionRequired('role:assign'), asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const { role, serviceScopes, permissions } = req.body;
 
-function generateTempPassword(length = 10) {
-  let password = '';
-  for (let i = 0; i < length; i++) {
-    password += TEMP_PASSWORD_CHARS[randomInt(TEMP_PASSWORD_CHARS.length)];
+  const result = await changeUserRole(req.user, id, role, serviceScopes, permissions);
+  if (result.status === 200) {
+    logger.info('User role updated', {
+      userId: id,
+      oldRole: result.before.role,
+      newRole: result.after.role,
+      adminId: req.user.id
+    });
+    audit(req, 'user.role', { targetType: 'user', targetId: id, detail: { before: result.before, after: result.after } });
   }
-  return password;
-}
+  res.status(result.status).json(result.body);
+}));
 
 /**
- * 判断是否可以操作目标账号
- * 超级管理员账号仅允许其本人操作
+ * 判断是否可以操作目标账号：只能操作权限级别低于自己的账号
  */
 function assertOperable(target, requester) {
-  if (target.phone !== config.admin.superAdminPhone) return null;
-  if (requester && requester.phone === config.admin.superAdminPhone) return null;
-  return '超级管理员账号仅可由本人操作';
+  if (canManageUser(requester, target)) return null;
+  return '只能操作权限级别低于自己的账号';
 }
 
 /**
  * 更新用户信息（账号找回：管理员协助修正手机号、姓名、用户名）
  */
-router.put('/users/:id', sanitizeBody, roleRequired(['admin']), asyncHandler(async (req, res) => {
+router.put('/users/:id', sanitizeBody, permissionRequired('user:manage'), asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { name, phone, username, avatar } = req.body;
 
@@ -323,9 +373,8 @@ router.put('/users/:id', sanitizeBody, roleRequired(['admin']), asyncHandler(asy
   }
 
   const target = users[userIndex];
-  const requester = users.find(u => u.id === req.user.id);
 
-  const forbidden = assertOperable(target, requester);
+  const forbidden = target.id === req.user.id ? null : assertOperable(target, req.user);
   if (forbidden) {
     return res.status(403).json({ success: false, message: forbidden });
   }
@@ -337,7 +386,7 @@ router.put('/users/:id', sanitizeBody, roleRequired(['admin']), asyncHandler(asy
     if (nextPhone && !/^1[3-9]\d{9}$/.test(nextPhone)) {
       return res.status(400).json({ success: false, message: '手机号格式不正确' });
     }
-    if (nextPhone && users.some(u => u.id !== id && u.phone === nextPhone)) {
+    if (nextPhone && users.some(u => u.id !== id && (u.phone === nextPhone || u.username === nextPhone))) {
       return res.status(400).json({ success: false, message: '该手机号已被其他账号使用' });
     }
     updates.phone = nextPhone;
@@ -345,7 +394,7 @@ router.put('/users/:id', sanitizeBody, roleRequired(['admin']), asyncHandler(asy
 
   if (username !== undefined) {
     const nextUsername = String(username).trim();
-    if (nextUsername && users.some(u => u.id !== id && u.username === nextUsername)) {
+    if (nextUsername && users.some(u => u.id !== id && (u.username === nextUsername || u.phone === nextUsername))) {
       return res.status(400).json({ success: false, message: '该用户名已被其他账号使用' });
     }
     updates.username = nextUsername;
@@ -362,13 +411,12 @@ router.put('/users/:id', sanitizeBody, roleRequired(['admin']), asyncHandler(asy
     fields: Object.keys(updates),
     adminId: req.user.id
   });
-
-  const { password, passwordHash, refreshToken, refreshTokenExpiresAt, wxSessionKey, ...safe } = users[userIndex];
+  audit(req, 'user.update', { targetType: 'user', targetId: id, detail: { fields: Object.keys(updates) } });
 
   res.json({
     success: true,
     message: '用户信息已更新',
-    data: safe
+    data: toPublicUser(users[userIndex])
   });
 }));
 
@@ -376,7 +424,7 @@ router.put('/users/:id', sanitizeBody, roleRequired(['admin']), asyncHandler(asy
  * 重置用户密码（账号找回核心操作）
  * 不传 password 时生成临时密码，明文仅在本次响应中返回一次
  */
-router.post('/users/:id/reset-password', sanitizeBody, roleRequired(['admin']), asyncHandler(async (req, res) => {
+router.post('/users/:id/reset-password', sanitizeBody, permissionRequired('user:manage'), asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { password } = req.body;
 
@@ -391,18 +439,26 @@ router.post('/users/:id/reset-password', sanitizeBody, roleRequired(['admin']), 
   }
 
   const target = users[userIndex];
-  const requester = users.find(u => u.id === req.user.id);
 
-  const forbidden = assertOperable(target, requester);
+  if (target.id === req.user.id) {
+    return res.status(403).json({ success: false, message: '请通过“修改密码”修改自己的密码' });
+  }
+  const forbidden = assertOperable(target, req.user);
   if (forbidden) {
     return res.status(403).json({ success: false, message: forbidden });
   }
 
   const isCustom = password !== undefined && String(password).trim() !== '';
-  const newPassword = isCustom ? String(password).trim() : generateTempPassword();
+  const newPassword = isCustom ? String(password) : generateTempPassword();
 
-  if (isCustom && newPassword.length < 6) {
-    return res.status(400).json({ success: false, message: '密码长度不能少于6位' });
+  if (isCustom) {
+    const invalid = validatePassword(newPassword, {
+      level: getRoleLevel(target),
+      accounts: [target.phone, target.username]
+    });
+    if (invalid) {
+      return res.status(400).json({ success: false, message: invalid });
+    }
   }
 
   users[userIndex] = {
@@ -417,6 +473,8 @@ router.post('/users/:id/reset-password', sanitizeBody, roleRequired(['admin']), 
     // 强制用户下次登录后设置自己的新密码
     mustChangePassword: true
   };
+  delete users[userIndex].passwordLockedReason;
+  delete users[userIndex].mustChangePasswordReason;
 
   await writeUsersDB(users);
 
@@ -425,6 +483,7 @@ router.post('/users/:id/reset-password', sanitizeBody, roleRequired(['admin']), 
     custom: isCustom,
     adminId: req.user.id
   });
+  audit(req, 'user.reset_password', { targetType: 'user', targetId: id, detail: { custom: isCustom } });
 
   res.json({
     success: true,
@@ -437,9 +496,9 @@ router.post('/users/:id/reset-password', sanitizeBody, roleRequired(['admin']), 
 /**
  * 注销用户账号（后台人工注销）
  * 一期采用人工核实后由管理员执行：删除账号登录凭证与个人资料。
- * 超级管理员账号不允许被注销，避免平台失去管理入口。
+ * 只能注销权限级别低于自己的账号，root 账号因此不会被接口注销。
  */
-router.delete('/users/:id', sanitizeBody, roleRequired(['admin']), asyncHandler(async (req, res) => {
+router.delete('/users/:id', sanitizeBody, permissionRequired('user:manage'), asyncHandler(async (req, res) => {
   const { id } = req.params;
 
   const users = await readUsersDB();
@@ -454,14 +513,6 @@ router.delete('/users/:id', sanitizeBody, roleRequired(['admin']), asyncHandler(
 
   const target = users[userIndex];
 
-  // 超级管理员账号禁止注销
-  if (target.phone === config.admin.superAdminPhone) {
-    return res.status(403).json({
-      success: false,
-      message: '超级管理员账号不可注销'
-    });
-  }
-
   // 不允许注销自己，防止误操作导致当前管理员失联
   if (target.id === req.user.id) {
     return res.status(403).json({
@@ -470,10 +521,16 @@ router.delete('/users/:id', sanitizeBody, roleRequired(['admin']), asyncHandler(
     });
   }
 
+  const forbidden = assertOperable(target, req.user);
+  if (forbidden) {
+    return res.status(403).json({ success: false, message: forbidden });
+  }
+
   const cancelled = {
     phone: target.phone || '',
     username: target.username || '',
-    name: target.name || ''
+    name: target.name || '',
+    role: target.role || 'user'
   };
 
   users.splice(userIndex, 1);
@@ -484,6 +541,7 @@ router.delete('/users/:id', sanitizeBody, roleRequired(['admin']), asyncHandler(
     adminId: req.user.id,
     cancelled
   });
+  audit(req, 'user.cancel', { targetType: 'user', targetId: id, detail: cancelled });
 
   res.json({
     success: true,
@@ -492,78 +550,55 @@ router.delete('/users/:id', sanitizeBody, roleRequired(['admin']), asyncHandler(
 }));
 
 /**
- * 获取服务配置
+ * 获取服务配置（业务管理员只返回其负责的服务）
  */
-router.get('/services/config', asyncHandler(async (req, res) => {
+router.get('/services/config', permissionRequired('service:config'), asyncHandler(async (req, res) => {
   const config = await readServicesConfig();
+  const scopes = getServiceScopes(req.user);
 
-  // 研学管理员只能看到服务9
-  if (req.user.role === 'study_admin') {
-    return res.json({
-      success: true,
-      data: { '9': config['9'] }
-    });
+  if (scopes === null) {
+    return res.json({ success: true, data: config });
   }
 
-  // DSL管理员只能看到服务13
-  if (req.user.role === 'dsl_admin') {
-    return res.json({
-      success: true,
-      data: { '13': config['13'] }
-    });
+  const data = {};
+  for (const key of scopes) {
+    if (config[key]) data[key] = config[key];
   }
-
-  res.json({
-    success: true,
-    data: config
-  });
+  res.json({ success: true, data });
 }));
 
 /**
- * 更新服务配置
+ * 更新服务配置（业务管理员只能合并其负责的服务）
  */
-router.post('/services/config', sanitizeBody, asyncHandler(async (req, res) => {
+router.post('/services/config', sanitizeBody, permissionRequired('service:config'), asyncHandler(async (req, res) => {
   const servicesConfig = await readServicesConfig();
-  const newConfig = req.body;
+  const newConfig = req.body || {};
+  const scopes = getServiceScopes(req.user);
 
-  // 研学管理员只能修改服务9
-  if (req.user.role === 'study_admin') {
-    if (newConfig['9']) {
-      servicesConfig['9'] = { ...servicesConfig['9'], ...newConfig['9'] };
-    } else {
-      return res.status(403).json({
-        success: false,
-        message: '无权修改此服务配置'
-      });
-    }
-  }
-  // DSL管理员只能修改服务13
-  else if (req.user.role === 'dsl_admin') {
-    if (newConfig['13']) {
-      servicesConfig['13'] = { ...servicesConfig['13'], ...newConfig['13'] };
-    } else {
-      return res.status(403).json({
-        success: false,
-        message: '无权修改此服务配置'
-      });
-    }
-  }
-  // 超级管理员可以修改所有配置
-  else if (req.user.role === 'admin') {
+  let changed;
+  if (scopes === null) {
     Object.assign(servicesConfig, newConfig);
+    changed = Object.keys(newConfig);
   } else {
-    return res.status(403).json({
-      success: false,
-      message: '无权修改服务配置'
-    });
+    changed = Object.keys(newConfig).filter(key => scopes.includes(key) && newConfig[key] && typeof newConfig[key] === 'object');
+    if (!changed.length) {
+      return res.status(403).json({
+        success: false,
+        message: '无权修改此服务配置'
+      });
+    }
+    for (const key of changed) {
+      servicesConfig[key] = { ...servicesConfig[key], ...newConfig[key] };
+    }
   }
 
   await writeServicesConfig(servicesConfig);
 
   logger.info('Services config updated', {
     adminId: req.user.id,
-    roles: req.user.role
+    keys: changed
   });
+  audit(req, 'service.config', { targetType: 'service', targetId: changed.join(','), detail: { keys: changed } });
 
   res.json({
     success: true,
@@ -587,8 +622,12 @@ router.get('/study/showcase', asyncHandler(async (req, res) => {
 /**
  * 更新研学展示数据
  */
-router.post('/study/showcase', sanitizeBody, asyncHandler(async (req, res) => {
+router.post('/study/showcase', sanitizeBody, permissionRequired('service:config'), asyncHandler(async (req, res) => {
   const { showcase } = req.body;
+
+  if (!canAccessService(req.user, '9')) {
+    return res.status(403).json({ success: false, message: '无权修改研学服务配置' });
+  }
 
   if (!Array.isArray(showcase)) {
     return res.status(400).json({
@@ -611,6 +650,7 @@ router.post('/study/showcase', sanitizeBody, asyncHandler(async (req, res) => {
     count: showcase.length,
     adminId: req.user.id
   });
+  audit(req, 'service.config', { targetType: 'service', targetId: '9', detail: { field: 'studyShowcase', count: showcase.length } });
 
   res.json({
     success: true,
@@ -621,7 +661,7 @@ router.post('/study/showcase', sanitizeBody, asyncHandler(async (req, res) => {
 /**
  * 获取所有评价（管理员）
  */
-router.get('/reviews', asyncHandler(async (req, res) => {
+router.get('/reviews', permissionRequired('review:manage'), asyncHandler(async (req, res) => {
   const { section, status, page = 1, limit = 20 } = req.query;
 
   let reviews = await readReviewsDB();
@@ -654,7 +694,7 @@ router.get('/reviews', asyncHandler(async (req, res) => {
 /**
  * 审核评价（通过/拒绝）
  */
-router.post('/reviews/:id', sanitizeBody, asyncHandler(async (req, res) => {
+router.post('/reviews/:id', sanitizeBody, permissionRequired('review:manage'), asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { status } = req.body;
 
@@ -688,6 +728,7 @@ router.post('/reviews/:id', sanitizeBody, asyncHandler(async (req, res) => {
     status,
     adminId: req.user.id
   });
+  audit(req, 'review.moderate', { targetType: 'review', targetId: id, detail: { status } });
 
   res.json({
     success: true,
@@ -698,7 +739,7 @@ router.post('/reviews/:id', sanitizeBody, asyncHandler(async (req, res) => {
 /**
  * 删除评价
  */
-router.delete('/reviews/:id', asyncHandler(async (req, res) => {
+router.delete('/reviews/:id', permissionRequired('review:manage'), asyncHandler(async (req, res) => {
   const { id } = req.params;
 
   const reviews = await readReviewsDB();
@@ -718,6 +759,7 @@ router.delete('/reviews/:id', asyncHandler(async (req, res) => {
     reviewId: id,
     adminId: req.user.id
   });
+  audit(req, 'review.moderate', { targetType: 'review', targetId: id, detail: { op: 'delete' } });
 
   res.json({
     success: true,
@@ -733,7 +775,7 @@ const ACCOUNT_REQUEST_TYPES = { recovery: '账号找回', cancellation: '账号�
 const ACCOUNT_REQUEST_STATUS = ['pending', 'processed', 'rejected'];
 
 // 列表（可按 type / status 过滤，最新在前）
-router.get('/account-requests', roleRequired(['admin']), asyncHandler(async (req, res) => {
+router.get('/account-requests', permissionRequired('account_request:manage'), asyncHandler(async (req, res) => {
   const { type, status } = req.query;
   let list = await readAccountRequestsDB();
   if (type && ACCOUNT_REQUEST_TYPES[type]) list = list.filter(r => r.type === type);
@@ -743,7 +785,7 @@ router.get('/account-requests', roleRequired(['admin']), asyncHandler(async (req
 }));
 
 // 更新处理状态 / 备注
-router.put('/account-requests/:id', sanitizeBody, roleRequired(['admin']), asyncHandler(async (req, res) => {
+router.put('/account-requests/:id', sanitizeBody, permissionRequired('account_request:manage'), asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { status, remark } = req.body || {};
   if (status && !ACCOUNT_REQUEST_STATUS.includes(status)) {
@@ -766,7 +808,39 @@ router.put('/account-requests/:id', sanitizeBody, roleRequired(['admin']), async
   await writeAccountRequestsDB(requests);
 
   logger.info('Account request updated', { id, status: nextStatus, adminId: req.user.id });
+  audit(req, 'account_request.handle', { targetType: 'account_request', targetId: id, detail: { type: target.type, status: nextStatus } });
   res.json({ success: true, message: '已更新', data: requests[idx] });
+}));
+
+/**
+ * 操作日志（最新在前，可按操作类型 / 操作人 / 关键词过滤）
+ */
+router.get('/audit-logs', permissionRequired('audit:read'), asyncHandler(async (req, res) => {
+  const { action, actorId, keyword } = req.query;
+  const page = Math.max(1, parseInt(req.query.page) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit) || 20));
+
+  let logs = await readAuditLogsDB();
+  logs = Array.isArray(logs) ? logs.slice().reverse() : [];
+
+  if (action) logs = logs.filter(l => l.action === action);
+  if (actorId) logs = logs.filter(l => l.actorId === actorId);
+  if (keyword) {
+    const kw = String(keyword).toLowerCase();
+    logs = logs.filter(l => [l.actorName, l.targetId, l.ip, JSON.stringify(l.detail || {})]
+      .some(field => String(field || '').toLowerCase().includes(kw)));
+  }
+
+  const total = logs.length;
+  const data = logs.slice((page - 1) * limit, page * limit)
+    .map(l => ({ ...l, actionLabel: AUDIT_ACTIONS[l.action] || l.action }));
+
+  res.json({
+    success: true,
+    data,
+    actions: AUDIT_ACTIONS,
+    pagination: { page, limit, total, totalPages: Math.ceil(total / limit) }
+  });
 }));
 
 module.exports = router;

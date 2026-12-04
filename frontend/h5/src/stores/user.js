@@ -3,6 +3,7 @@
  */
 import { defineStore } from 'pinia'
 import axios from '@/utils/http'
+import { canAccessAdmin, hasFullScope, isRoot } from '@/utils/permission'
 
 export const useUserStore = defineStore('user', {
   state: () => ({
@@ -15,20 +16,14 @@ export const useUserStore = defineStore('user', {
     // 是否已登录
     isLoggedIn: (state) => !!state.accessToken,
 
-    // 是否为超级管理员
-    isSuperAdmin: (state) => state.user?.phone === 'wzdkjjfzyxgs',
+    // 是否为 root（仅能在服务器上通过脚本创建）
+    isRoot: (state) => isRoot(state.user),
 
-    // 是否为管理员
-    isAdmin: (state) => state.user?.role === 'admin',
+    // 是否为不限数据范围的管理员（root / 平台管理员）
+    isAdmin: (state) => hasFullScope(state.user) && canAccessAdmin(state.user),
 
-    // 是否为DSL管理员
-    isDslAdmin: (state) => state.user?.role === 'dsl_admin',
-
-    // 是否为研学管理员
-    isStudyAdmin: (state) => state.user?.role === 'study_admin',
-
-    // 是否有管理权限
-    canManage: (state) => ['admin', 'dsl_admin', 'study_admin'].includes(state.user?.role),
+    // 是否有后台权限
+    canManage: (state) => canAccessAdmin(state.user),
 
     // 用户显示名称
     displayName: (state) => state.user?.name || state.user?.phone || '用户'

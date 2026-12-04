@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { showFailToast } from 'vant'
 import axios, { authStorage } from '@/utils/http'
+import { hasPermissionInfo, canAccessAdmin, canAccessAdminPath, firstAdminPath } from '@/utils/permission'
 
 const routes = [
   {
@@ -228,6 +229,12 @@ const routes = [
         component: () => import('@/views/admin/reviews/ReviewList.vue'),
         meta: { title: '评价管理' }
       },
+      {
+        path: 'audit-logs',
+        name: 'AdminAuditLogs',
+        component: () => import('@/views/admin/audit/AuditLogList.vue'),
+        meta: { title: '操作日志' }
+      },
       // 医疗配送管理端
       {
         path: 'medical/orders',
@@ -283,7 +290,7 @@ router.beforeEach(async (to, from, next) => {
       authStorage.setTokens(tokens.accessToken, tokens.refreshToken)
       // 清除URL中的认证参数，跳转到目标页面
       const { wechat_auth: _w, user: _u, tokens: _t, ...rest } = to.query
-      const targetPath = ['admin', 'dsl_admin', 'study_admin'].includes(user.role) ? '/admin' : to.path
+      const targetPath = canAccessAdmin(user) ? '/admin' : to.path
       next({ path: targetPath, query: rest, replace: true })
       return
     } catch (e) {
@@ -343,7 +350,8 @@ router.beforeEach(async (to, from, next) => {
         user = null
       }
     }
-    if (!user && accessToken) {
+    // 旧版本缓存的 user 不含权限信息，先向服务端刷新
+    if ((!user || !hasPermissionInfo(user)) && accessToken) {
       try {
         const res = await axios.get('/api/auth/me')
         if (res.data?.success) {
@@ -358,9 +366,19 @@ router.beforeEach(async (to, from, next) => {
       next('/login')
       return
     }
-    if (!['admin', 'dsl_admin', 'study_admin'].includes(user.role)) {
+    if (!canAccessAdmin(user)) {
       showFailToast('无管理权限，请使用管理员账号登录')
       next('/login')
+      return
+    }
+    if (!canAccessAdminPath(user, to.path)) {
+      const fallback = firstAdminPath(user)
+      if (fallback && fallback !== to.path) {
+        next({ path: fallback, replace: true })
+      } else {
+        showFailToast('无权访问该页面')
+        next('/')
+      }
       return
     }
   }

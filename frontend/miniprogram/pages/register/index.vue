@@ -20,6 +20,7 @@
         <text class="label">密码</text>
         <input class="input" v-model="form.password" password placeholder="请设置登录密码" />
       </view>
+      <view class="password-hint">密码需为 {{ passwordRuleText }}</view>
       <view class="input-item">
         <text class="label">确认</text>
         <input class="input" v-model="form.confirmPassword" password placeholder="请再次输入密码" />
@@ -67,8 +68,10 @@
 <script setup>
 import { ref, onMounted } from 'vue'
 import { request, authStorage } from '../../utils/request'
+import { checkPassword, passwordHint } from '../../utils/password'
 
 const loading = ref(false)
+const passwordRuleText = passwordHint()
 
 const form = ref({
   phone: '',
@@ -87,13 +90,13 @@ const goAgreement = (type) => {
   uni.navigateTo({ url: `/pages/agreement/index?type=${type}` })
 }
 
-// 小程序 image 组件不支持 SVG，需请求 PNG 格式
+// 服务端默认返回 PNG（小程序 image 组件不支持 SVG）
 // 验证码在服务端一次性消费，任何提交结果都需重新拉取
 const loadCaptcha = async () => {
   captcha.value = { captchaId: '', image: '' }
   form.value.captchaCode = ''
   try {
-    const res = await request({ url: '/api/auth/captcha?format=png' })
+    const res = await request({ url: '/api/auth/captcha' })
     if (!res?.success) throw new Error(res?.message || '获取验证码失败')
     captcha.value = { captchaId: res.captchaId, image: res.image }
   } catch (error) {
@@ -111,8 +114,10 @@ const handleRegister = async () => {
   if (!/^1[3-9]\d{9}$/.test(form.value.phone)) {
     return uni.showToast({ title: '手机号格式不正确', icon: 'none' })
   }
-  if (!form.value.password || form.value.password.length < 6) {
-    return uni.showToast({ title: '密码至少6位', icon: 'none' })
+  const weakReason = checkPassword(form.value.password, { accounts: [form.value.phone] })
+  if (weakReason) {
+    // 提示较长，toast 会被截断
+    return uni.showModal({ title: '密码强度不足', content: weakReason, showCancel: false })
   }
   if (form.value.password !== form.value.confirmPassword) {
     return uni.showToast({ title: '两次密码不一致', icon: 'none' })
@@ -244,6 +249,13 @@ const goLogin = () => {
   font-size: 12px;
   color: #969799;
   text-align: right;
+  margin-top: -8px;
+}
+
+.password-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #969799;
   margin-top: -8px;
 }
 

@@ -590,7 +590,7 @@ import { normalizeMediaUrl, uploadFile } from '../composables/useMedia'
 import { useAuth } from '../composables/useAuth'
 import { getStudyPackageLocation } from '@/utils/study'
 
-const { userRole, isAdmin, isStudyAdmin } = useAuth()
+const { isAdmin, canAccessService } = useAuth()
 
 const DEFAULT_HOME_CONFIG = {
   headerImage: '',
@@ -647,22 +647,20 @@ const serviceConfigEntries = computed(() => {
   return entries
 })
 
-// 按前端服务分类进行分组
+// 按前端服务分类进行分组；业务管理员只显示自己数据范围内的服务
 const serviceGroupsConfig = [
-  { title: '核心服务', ids: ['2', '8', '1'], roles: ['admin'] },
-  { title: '商业应用', ids: ['4', '5', '3', '7', '13'], roles: ['admin', 'dsl_admin'] },
-  { title: '研学教育', ids: ['9'], roles: ['admin', 'study_admin'] },
-  { title: '增值服务', ids: ['10', '11', '12'], roles: ['admin'] }
+  { title: '核心服务', ids: ['2', '8', '1'] },
+  { title: '商业应用', ids: ['4', '5', '3', '7', '13'] },
+  { title: '研学教育', ids: ['9'] },
+  { title: '增值服务', ids: ['10', '11', '12'] }
 ]
 
 const groupedServiceEntries = computed(() => {
   const allEntries = serviceConfigEntries.value
   const entryMap = Object.fromEntries(allEntries)
   const usedIds = new Set()
-  const role = userRole.value
 
   const groups = serviceGroupsConfig
-    .filter(group => group.roles.includes(role))
     .map(group => {
       const items = group.ids
         .filter(id => entryMap[id])
@@ -670,16 +668,15 @@ const groupedServiceEntries = computed(() => {
           usedIds.add(id)
           return [id, entryMap[id]]
         })
+        .filter(([id]) => canAccessService(id))
       return items.length > 0 ? { title: group.title, items } : null
     })
     .filter(Boolean)
 
-  // 未归类的服务放到最后（仅 admin 可见）
-  if (isAdmin.value) {
-    const ungrouped = allEntries.filter(([id]) => !usedIds.has(id))
-    if (ungrouped.length > 0) {
-      groups.push({ title: '其他服务', items: ungrouped })
-    }
+  // 未归类的服务放到最后
+  const ungrouped = allEntries.filter(([id]) => !usedIds.has(id) && canAccessService(id))
+  if (ungrouped.length > 0) {
+    groups.push({ title: '其他服务', items: ungrouped })
   }
 
   return groups

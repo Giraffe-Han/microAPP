@@ -33,6 +33,19 @@
         <text class="label">密码</text>
         <input class="input" v-model="password" password placeholder="请输入密码" />
       </view>
+      <view class="input-item">
+        <text class="label">验证码</text>
+        <input class="input" v-model="captchaCode" maxlength="6" placeholder="图形验证码" />
+        <image
+          v-if="captcha.image"
+          class="captcha-img"
+          :src="captcha.image"
+          mode="aspectFit"
+          @tap="loadCaptcha"
+        />
+        <text v-else class="captcha-loading" @tap="loadCaptcha">加载中</text>
+      </view>
+      <view class="captcha-tip">看不清？点击图片刷新</view>
 
       <view class="agreement-check" @tap="agreed = !agreed">
         <view class="checkbox" :class="{ checked: agreed }">
@@ -75,11 +88,14 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, onMounted } from 'vue'
 import { request, authStorage } from '../../utils/request'
+import { canAccessAdmin } from '../../utils/permission'
 
 const phone = ref('')
 const password = ref('')
+const captchaCode = ref('')
+const captcha = ref({ captchaId: '', image: '' })
 const loading = ref(false)
 const wxLoading = ref(false)
 const showPhoneAuth = ref(false)
@@ -96,13 +112,29 @@ const showRecovery = () => {
   uni.navigateTo({ url: '/pages/account-request/index?type=recovery' })
 }
 
+// 验证码在服务端一次性消费，每次登录失败都需重新拉取
+const loadCaptcha = async () => {
+  captcha.value = { captchaId: '', image: '' }
+  captchaCode.value = ''
+  try {
+    const res = await request({ url: '/api/auth/captcha' })
+    if (!res?.success) throw new Error(res?.message || '获取验证码失败')
+    captcha.value = { captchaId: res.captchaId, image: res.image }
+  } catch (error) {
+    console.error(error)
+    uni.showToast({ title: '验证码加载失败，请点击重试', icon: 'none' })
+  }
+}
+
+onMounted(loadCaptcha)
+
 function navigateAfterLogin(user) {
-  // 管理员重置密码后，强制用户先设置自己的新密码
+  // 管理员重置密码、或密码不符合现行规则时，强制用户先设置自己的新密码
   if (user && user.mustChangePassword) {
     setTimeout(() => uni.reLaunch({ url: '/pages/change-password/index?forced=1' }), 800)
     return
   }
-  if (user.role === 'admin' || user.role === 'dsl_admin') {
+  if (canAccessAdmin(user)) {
     setTimeout(() => uni.navigateTo({ url: '/pages/admin/index' }), 800)
   } else {
     setTimeout(() => uni.switchTab({ url: '/pages/home/index' }), 800)
@@ -112,6 +144,10 @@ function navigateAfterLogin(user) {
 const handleLogin = async () => {
   if (!phone.value || !password.value) {
     uni.showToast({ title: '请填写账号和密码', icon: 'none' })
+    return
+  }
+  if (!captchaCode.value) {
+    uni.showToast({ title: '请输入图形验证码', icon: 'none' })
     return
   }
   if (!agreed.value) {
@@ -127,7 +163,9 @@ const handleLogin = async () => {
       data: {
         phone: phone.value,
         username: phone.value,
-        password: password.value
+        password: password.value,
+        captchaId: captcha.value.captchaId,
+        captchaCode: captchaCode.value
       }
     })
 
@@ -143,6 +181,7 @@ const handleLogin = async () => {
     console.error(error)
     const msg = error?.data?.message || error?.message || '登录失败'
     uni.showToast({ title: msg, icon: 'none' })
+    loadCaptcha()
   } finally {
     loading.value = false
   }
@@ -294,6 +333,29 @@ const skipPhoneAuth = () => {
 .input {
   flex: 1;
   font-size: 15px;
+}
+
+.captcha-img {
+  width: 96px;
+  height: 36px;
+  flex-shrink: 0;
+  background: #fff;
+  border-radius: 6px;
+}
+
+.captcha-loading {
+  width: 96px;
+  font-size: 12px;
+  color: #969799;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.captcha-tip {
+  font-size: 12px;
+  color: #969799;
+  text-align: right;
+  margin-top: -8px;
 }
 
 .login-btn {

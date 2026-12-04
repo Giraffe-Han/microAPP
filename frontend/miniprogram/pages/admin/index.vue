@@ -2,19 +2,21 @@
   <view class="admin-page">
     <view class="tab-header">
       <view 
-        v-for="(tab, index) in tabs" 
-        :key="index" 
+        v-for="tab in tabs" 
+        :key="tab.key" 
         class="tab-item" 
-        :class="{ active: activeTab === index }"
-        @tap="activeTab = index; fetchTabData(index)"
+        :class="{ active: activeTab === tab.key }"
+        @tap="activeTab = tab.key; fetchTabData(tab.key)"
       >
-        {{ tab }}
+        {{ tab.label }}
       </view>
     </view>
 
     <view class="content-body">
+      <view v-if="tabs.length === 0" class="empty">当前账号没有可用的管理功能</view>
+
       <!-- 订单管理 -->
-      <view v-if="activeTab === 0" class="data-list">
+      <view v-if="activeTab === 'orders'" class="data-list">
         <view v-if="orders.length === 0" class="empty">暂无申请数据</view>
         <view 
           v-for="item in orders" 
@@ -35,7 +37,7 @@
       </view>
 
       <!-- 赛事报名 -->
-      <view v-if="activeTab === 1" class="data-list">
+      <view v-if="activeTab === 'competition'" class="data-list">
         <!-- 统计卡片 -->
         <view class="stats-row">
           <view class="stat-card"><text class="stat-num">{{ competitionStats.total }}</text><text class="stat-label">总报名</text></view>
@@ -72,8 +74,9 @@
         </view>
       </view>
 
-      <!-- 用户管理 -->
-      <view v-if="activeTab === 2" class="data-list">
+      <!-- 用户管理（只读；角色与数据范围请在 H5 后台「用户管理」中调整） -->
+      <view v-if="activeTab === 'users'" class="data-list">
+        <view class="tip">角色与数据范围请在网页版后台「用户管理」中调整</view>
         <view v-if="users.length === 0" class="empty">暂无用户数据</view>
         <view 
           v-for="u in users" 
@@ -85,19 +88,11 @@
             <view class="user-detail">
               <view class="user-name">
                 {{ u.name || '未命名' }}
-                <text class="role-tag" :class="u.role">{{ getRoleLabel(u.role) }}</text>
+                <text class="role-tag" :class="roleTagClass(u)">{{ u.roleLabel || '用户' }}</text>
               </view>
-              <view class="user-phone">{{ u.phone }}</view>
+              <view class="user-phone">{{ u.phone || u.username }}</view>
             </view>
           </view>
-          <button 
-            class="action-btn" 
-            size="mini" 
-            :type="u.role === 'admin' || u.role === 'dsl_admin' ? 'default' : 'primary'"
-            @tap="toggleRole(u)"
-          >
-            {{ u.role === 'admin' || u.role === 'dsl_admin' ? '设为用户' : '设为管理' }}
-          </button>
         </view>
       </view>
     </view>
@@ -116,8 +111,8 @@
           <view class="detail-row" v-if="currentOrder.companyName"><text class="dlabel">单位：</text><text>{{ currentOrder.companyName }}</text></view>
           <view class="detail-row" v-if="currentOrder.remark"><text class="dlabel">备注：</text><text>{{ currentOrder.remark }}</text></view>
         </view>
-        <view class="modal-title" style="margin-top: 16px;">修改状态</view>
-        <view class="status-options">
+        <view class="modal-title" style="margin-top: 16px;" v-if="canManageOrders">修改状态</view>
+        <view class="status-options" v-if="canManageOrders">
           <view 
             v-for="opt in statusOptions" 
             :key="opt" 
@@ -136,9 +131,26 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import { request, getStoredUser } from '../../utils/request'
+import { hasPermission, canAccessService } from '../../utils/permission'
 
-const tabs = ['订单管理', '赛事报名', '用户管理']
-const activeTab = ref(0)
+const COMPETITION_SERVICE_ID = '13'
+
+const currentUser = ref(getStoredUser())
+
+// 按当前账号的权限点与数据范围显示功能，接口层仍会校验
+const tabs = computed(() => {
+  const u = currentUser.value
+  const list = []
+  if (hasPermission(u, 'application:read')) {
+    list.push({ key: 'orders', label: '订单管理' })
+    if (canAccessService(u, COMPETITION_SERVICE_ID)) list.push({ key: 'competition', label: '赛事报名' })
+  }
+  if (hasPermission(u, 'user:read')) list.push({ key: 'users', label: '用户管理' })
+  return list
+})
+const canManageOrders = computed(() => hasPermission(currentUser.value, 'application:manage'))
+
+const activeTab = ref('')
 const orders = ref([])
 const competitionOrders = ref([])
 const users = ref([])
@@ -155,10 +167,10 @@ const roleFilterOptions = [
   { label: '俱乐部', value: 'club' }
 ]
 
-const getRoleLabel = (role) => {
-  if (role === 'admin') return '管理员'
-  if (role === 'dsl_admin') return '低空管理'
-  return '用户'
+const roleTagClass = (u) => {
+  if (u.roleLevel >= 80) return 'admin'
+  if (u.roleLevel > 0) return 'dsl_admin'
+  return 'user'
 }
 
 const competitionStats = computed(() => {
@@ -180,37 +192,44 @@ const filteredCompetition = computed(() => {
 
 const fetchOrders = async () => {
   try {
-    const res = await request({ url: '/api/list', data: { role: 'admin' } })
+    // 数据范围由服务端按当前账号过滤
+    const res = await request({ url: '/api/list' })
     const list = Array.isArray(res) ? res : (res?.data || [])
-    orders.value = list.filter(i => String(i.serviceId) !== '13')
-    competitionOrders.value = list.filter(i => String(i.serviceId) === '13')
+    orders.value = list.filter(i => String(i.serviceId) !== COMPETITION_SERVICE_ID)
+    competitionOrders.value = list.filter(i => String(i.serviceId) === COMPETITION_SERVICE_ID)
   } catch (e) {
-    const all = uni.getStorageSync('mock_applications') || []
-    orders.value = all.filter(i => String(i.serviceId) !== '13')
-    competitionOrders.value = all.filter(i => String(i.serviceId) === '13')
+    orders.value = []
+    competitionOrders.value = []
+    uni.showToast({ title: '获取申请数据失败', icon: 'none' })
   }
 }
 
 const fetchUsers = async () => {
   try {
-    const res = await request({ url: '/api/users' })
-    users.value = Array.isArray(res) ? res : (res?.data || [])
+    const res = await request({ url: '/api/admin/users' })
+    users.value = Array.isArray(res?.data) ? res.data : []
   } catch (e) {
-    users.value = [
-      { id: 1, name: '管理员', phone: '13800000000', role: 'admin' },
-      { id: 2, name: '张三', phone: '13911112222', role: 'user' },
-      { id: 3, name: '李四', phone: '13733334444', role: 'user' }
-    ]
+    users.value = []
+    uni.showToast({ title: '获取用户数据失败', icon: 'none' })
   }
 }
 
-const fetchTabData = (idx) => {
-  if (idx === 0 || idx === 1) fetchOrders()
-  if (idx === 2) fetchUsers()
+const fetchTabData = (key) => {
+  if (key === 'orders' || key === 'competition') fetchOrders()
+  if (key === 'users') fetchUsers()
 }
 
-onMounted(() => {
-  fetchOrders()
+onMounted(async () => {
+  // 权限以服务端为准，进入页面时刷新一次当前账号信息
+  try {
+    const me = await request({ url: '/api/auth/me' })
+    if (me?.user) {
+      currentUser.value = me.user
+      uni.setStorageSync('user', JSON.stringify(me.user))
+    }
+  } catch (e) { /* 沿用本地缓存 */ }
+  activeTab.value = tabs.value[0]?.key || ''
+  fetchTabData(activeTab.value)
 })
 
 const getStatusClass = (status) => {
@@ -235,32 +254,14 @@ const updateStatus = async (newStatus) => {
       method: 'POST',
       data: { id: currentOrder.value.id || currentOrder.value.orderNo, status: newStatus }
     })
-  } catch (e) { /* fallback to local */ }
+  } catch (e) {
+    uni.showToast({ title: e?.statusCode === 403 ? '无权处理该申请' : '修改失败', icon: 'none' })
+    return
+  }
 
   currentOrder.value.status = newStatus
-  
-  const all = uni.getStorageSync('mock_applications') || []
-  const idx = all.findIndex(a => a.orderNo === currentOrder.value.orderNo)
-  if (idx > -1) {
-    all[idx].status = newStatus
-    uni.setStorageSync('mock_applications', all)
-  }
-  
   showModal.value = false
   uni.showToast({ title: '修改成功' })
-}
-
-const toggleRole = async (u) => {
-  const newRole = (u.role === 'admin' || u.role === 'dsl_admin') ? 'user' : 'admin'
-  try {
-    await request({
-      url: '/api/user/role',
-      method: 'POST',
-      data: { userId: u.id, role: newRole }
-    })
-  } catch (e) { /* fallback */ }
-  u.role = newRole
-  uni.showToast({ title: '权限已更新' })
 }
 </script>
 
@@ -273,6 +274,7 @@ const toggleRole = async (u) => {
 
 .content-body { padding: 12px; }
 .empty { text-align: center; padding: 100px 0; color: #969799; font-size: 14px; }
+.tip { font-size: 12px; color: #969799; padding: 0 4px 10px; }
 
 .stats-row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
 .stat-card { background: #fff; border-radius: 10px; padding: 12px 8px; text-align: center; }

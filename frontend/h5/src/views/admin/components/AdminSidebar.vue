@@ -33,45 +33,19 @@
 <script setup>
 import { computed } from 'vue'
 import { useRoute } from 'vue-router'
+import { getVisibleMenus } from '@/utils/permission'
 
 const props = defineProps({
   modelValue: Boolean,
-  isAdmin: Boolean,
-  isDslAdmin: Boolean,
-  isStudyAdmin: Boolean
+  user: { type: Object, default: null }
 })
 
 defineEmits(['update:modelValue'])
 
 const route = useRoute()
 
-const allMenus = [
-  { path: '/admin/dashboard', label: '数据概览', icon: '◻', roles: ['admin', 'study_admin'] },
-  { path: '/admin/orders', label: '订单管理', icon: '◎', roles: ['admin', 'study_admin'] },
-  { path: '/admin/cases', label: '案例管理', icon: '◈', roles: ['admin'] },
-  { path: '/admin/users', label: '用户管理', icon: '◉', roles: ['admin'] },
-  { path: '/admin/account-requests', label: '账号申请', icon: '▤', roles: ['admin'] },
-  { path: '/admin/competition', label: '赛事管理', icon: '◆', roles: ['admin', 'dsl_admin'] },
-  { path: '/admin/config', label: '服务配置', icon: '◇', roles: ['admin', 'study_admin'] },
-  { path: '/admin/settings', label: '系统设置', icon: '⚙', roles: ['admin'] },
-  { path: '/admin/reviews', label: '评价管理', icon: '★', roles: ['admin', 'study_admin'] },
-  // 医疗配送管理
-  { path: '/admin/medical/orders', label: '配送订单管理', icon: '✚', roles: ['admin'], group: '医疗配送' },
-  { path: '/admin/medical/certifications', label: '认证审核', icon: '✔', roles: ['admin'], group: '医疗配送' },
-  { path: '/admin/medical/pads', label: '起降场管理', icon: '▣', roles: ['admin'], group: '医疗配送' }
-]
-
-// 服务6(飞手培训)相关配置 - 研学管理员不可见
-const trainingServiceIds = ['6']
-
-const visibleMenus = computed(() => {
-  return allMenus.filter(m => {
-    if (props.isAdmin) return true
-    if (props.isDslAdmin) return m.roles.includes('dsl_admin')
-    if (props.isStudyAdmin) return m.roles.includes('study_admin')
-    return false
-  })
-})
+// 菜单按当前账号的权限点与数据范围显示，定义见 utils/permission.js
+const visibleMenus = computed(() => getVisibleMenus(props.user))
 
 const isActive = (path) => route.path === path
 </script>

@@ -37,7 +37,7 @@
       <!-- 第一组功能菜单 -->
       <view class="menu-section">
         <view class="menu-list">
-          <view class="menu-item" v-if="user && (user.role === 'admin' || user.role === 'dsl_admin')" @tap="goAdmin">
+          <view class="menu-item" v-if="canAccessAdmin(user)" @tap="goAdmin">
             <text class="menu-icon">⚙️</text>
             <text class="menu-title">后台管理</text>
             <text class="menu-arrow">›</text>
@@ -157,6 +157,7 @@ import { onShow } from '@dcloudio/uni-app'
 import { ref } from 'vue'
 import Layout from '@/components/Layout.vue'
 import { getStoredUser, request, authStorage } from '../../utils/request'
+import { canAccessAdmin } from '../../utils/permission'
 
 const user = ref(null)
 const totalCount = ref(0)

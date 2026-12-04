@@ -13,10 +13,12 @@ const {
   readMedicalRatingsDB, writeMedicalRatingsDB,
   readMedicalSmsLogsDB, writeMedicalSmsLogsDB
 } = require('../storage');
-const { authRequired, roleRequired } = require('../middleware/auth');
+const { authRequired, permissionRequired } = require('../middleware/auth');
+const { hasPermission } = require('../permissions');
 const { asyncHandler } = require('../middleware/error');
 
 const router = express.Router();
+const medicalManage = permissionRequired('medical:manage');
 
 // ==================== 工具函数 ====================
 
@@ -97,14 +99,14 @@ router.get('/pads', asyncHandler(async (req, res) => {
 }));
 
 // 获取全部起降场（管理端）
-router.get('/pads/all', authRequired, roleRequired(['admin', 'dsl_admin']), asyncHandler(async (req, res) => {
+router.get('/pads/all', authRequired, medicalManage, asyncHandler(async (req, res) => {
   const pads = await readMedicalPadsDB();
   const activePads = pads.filter(p => !p.deleted);
   res.json({ success: true, data: activePads });
 }));
 
 // 新增起降场
-router.post('/pads', authRequired, roleRequired(['admin', 'dsl_admin']), asyncHandler(async (req, res) => {
+router.post('/pads', authRequired, medicalManage, asyncHandler(async (req, res) => {
   const { name, address, latitude, longitude, contact_name, contact_phone, operating_hours, max_weight } = req.body;
 
   if (!name || !latitude || !longitude) {
@@ -136,7 +138,7 @@ router.post('/pads', authRequired, roleRequired(['admin', 'dsl_admin']), asyncHa
 }));
 
 // 编辑起降场
-router.put('/pads/:id', authRequired, roleRequired(['admin', 'dsl_admin']), asyncHandler(async (req, res) => {
+router.put('/pads/:id', authRequired, medicalManage, asyncHandler(async (req, res) => {
   const { id } = req.params;
   const pads = await readMedicalPadsDB();
   const index = pads.findIndex(p => p.id === id && !p.deleted);
@@ -164,7 +166,7 @@ router.put('/pads/:id', authRequired, roleRequired(['admin', 'dsl_admin']), asyn
 }));
 
 // 删除起降场（软删除）
-router.delete('/pads/:id', authRequired, roleRequired(['admin', 'dsl_admin']), asyncHandler(async (req, res) => {
+router.delete('/pads/:id', authRequired, medicalManage, asyncHandler(async (req, res) => {
   const { id } = req.params;
   const pads = await readMedicalPadsDB();
   const index = pads.findIndex(p => p.id === id && !p.deleted);
@@ -288,7 +290,7 @@ router.post('/certification/resubmit', authRequired, asyncHandler(async (req, re
 }));
 
 // 管理端：获取认证列表
-router.get('/certifications', authRequired, roleRequired(['admin', 'dsl_admin']), asyncHandler(async (req, res) => {
+router.get('/certifications', authRequired, medicalManage, asyncHandler(async (req, res) => {
   const { status, page = 1, limit = 20 } = req.query;
   let certs = await readMedicalCertificationsDB();
 
@@ -309,7 +311,7 @@ router.get('/certifications', authRequired, roleRequired(['admin', 'dsl_admin'])
 }));
 
 // 管理端：批量导入寄件人认证人员（导入即视为已通过）
-router.post('/certifications/import', authRequired, roleRequired(['admin', 'dsl_admin']), asyncHandler(async (req, res) => {
+router.post('/certifications/import', authRequired, medicalManage, asyncHandler(async (req, res) => {
   const { items } = req.body;
 
   if (!Array.isArray(items) || items.length === 0) {
@@ -385,7 +387,7 @@ router.post('/certifications/import', authRequired, roleRequired(['admin', 'dsl_
 }));
 
 // 管理端：通过认证
-router.post('/certifications/:id/approve', authRequired, roleRequired(['admin', 'dsl_admin']), asyncHandler(async (req, res) => {
+router.post('/certifications/:id/approve', authRequired, medicalManage, asyncHandler(async (req, res) => {
   const { id } = req.params;
   const certs = await readMedicalCertificationsDB();
   const index = certs.findIndex(c => c.id === id);
@@ -414,7 +416,7 @@ router.post('/certifications/:id/approve', authRequired, roleRequired(['admin', 
 }));
 
 // 管理端：驳回认证
-router.post('/certifications/:id/reject', authRequired, roleRequired(['admin', 'dsl_admin']), asyncHandler(async (req, res) => {
+router.post('/certifications/:id/reject', authRequired, medicalManage, asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { reason } = req.body;
 
@@ -816,7 +818,7 @@ router.get('/orders/:id', authRequired, asyncHandler(async (req, res) => {
   }
 
   // 普通用户只能看自己的订单（寄件人或收件人）
-  if (req.user.role === 'user' && order.sender.user_id !== req.user.id && order.receiver?.user_id !== req.user.id) {
+  if (!hasPermission(req.user, 'medical:manage') && order.sender.user_id !== req.user.id && order.receiver?.user_id !== req.user.id) {
     return res.status(403).json({ success: false, message: '无权查看此订单' });
   }
 
@@ -827,7 +829,7 @@ router.get('/orders/:id', authRequired, asyncHandler(async (req, res) => {
 router.post('/orders/:id/cancel', authRequired, asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { reason_type, reason_detail } = req.body;
-  const isAdmin = ['admin', 'dsl_admin'].includes(req.user.role);
+  const isAdmin = hasPermission(req.user, 'medical:manage');
 
   const orders = await readMedicalOrdersDB();
   const index = orders.findIndex(o => o.id === id);
@@ -925,7 +927,7 @@ router.post('/orders/:id/reorder', authRequired, asyncHandler(async (req, res) =
 }));
 
 // 管理端：全部订单列表
-router.get('/orders', authRequired, roleRequired(['admin', 'dsl_admin']), asyncHandler(async (req, res) => {
+router.get('/orders', authRequired, medicalManage, asyncHandler(async (req, res) => {
   const { status, urgency, page = 1, limit = 20, search, departure_pad_id } = req.query;
   let orders = await readMedicalOrdersDB();
 
@@ -956,7 +958,7 @@ router.get('/orders', authRequired, roleRequired(['admin', 'dsl_admin']), asyncH
 }));
 
 // 管理端：接单
-router.post('/orders/:id/accept', authRequired, roleRequired(['admin', 'dsl_admin']), asyncHandler(async (req, res) => {
+router.post('/orders/:id/accept', authRequired, medicalManage, asyncHandler(async (req, res) => {
   const { id } = req.params;
   const orders = await readMedicalOrdersDB();
   const index = orders.findIndex(o => o.id === id);
@@ -980,7 +982,7 @@ router.post('/orders/:id/accept', authRequired, roleRequired(['admin', 'dsl_admi
 }));
 
 // 管理端：标记待取件
-router.post('/orders/:id/pickup', authRequired, roleRequired(['admin', 'dsl_admin']), asyncHandler(async (req, res) => {
+router.post('/orders/:id/pickup', authRequired, medicalManage, asyncHandler(async (req, res) => {
   const { id } = req.params;
   const orders = await readMedicalOrdersDB();
   const index = orders.findIndex(o => o.id === id);
@@ -1000,7 +1002,7 @@ router.post('/orders/:id/pickup', authRequired, roleRequired(['admin', 'dsl_admi
 }));
 
 // 管理端：标记配送中
-router.post('/orders/:id/deliver', authRequired, roleRequired(['admin', 'dsl_admin']), asyncHandler(async (req, res) => {
+router.post('/orders/:id/deliver', authRequired, medicalManage, asyncHandler(async (req, res) => {
   const { id } = req.params;
   const orders = await readMedicalOrdersDB();
   const index = orders.findIndex(o => o.id === id);
@@ -1022,7 +1024,7 @@ router.post('/orders/:id/deliver', authRequired, roleRequired(['admin', 'dsl_adm
 }));
 
 // 管理端：标记已送达
-router.post('/orders/:id/delivered', authRequired, roleRequired(['admin', 'dsl_admin']), asyncHandler(async (req, res) => {
+router.post('/orders/:id/delivered', authRequired, medicalManage, asyncHandler(async (req, res) => {
   const { id } = req.params;
   const orders = await readMedicalOrdersDB();
   const index = orders.findIndex(o => o.id === id);
@@ -1048,7 +1050,7 @@ router.post('/orders/:id/delivered', authRequired, roleRequired(['admin', 'dsl_a
 }));
 
 // 管理端：标记已完成
-router.post('/orders/:id/complete', authRequired, roleRequired(['admin', 'dsl_admin']), asyncHandler(async (req, res) => {
+router.post('/orders/:id/complete', authRequired, medicalManage, asyncHandler(async (req, res) => {
   const { id } = req.params;
   const orders = await readMedicalOrdersDB();
   const index = orders.findIndex(o => o.id === id);
@@ -1071,7 +1073,7 @@ router.post('/orders/:id/complete', authRequired, roleRequired(['admin', 'dsl_ad
 }));
 
 // 管理端：标记异常
-router.post('/orders/:id/exception', authRequired, roleRequired(['admin', 'dsl_admin']), asyncHandler(async (req, res) => {
+router.post('/orders/:id/exception', authRequired, medicalManage, asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { exception_type, description } = req.body;
 
@@ -1164,7 +1166,7 @@ router.get('/orders/:id/rating', authRequired, asyncHandler(async (req, res) => 
 }));
 
 // 管理端：评价统计
-router.get('/ratings/stats', authRequired, roleRequired(['admin', 'dsl_admin']), asyncHandler(async (req, res) => {
+router.get('/ratings/stats', authRequired, medicalManage, asyncHandler(async (req, res) => {
   const ratings = await readMedicalRatingsDB();
 
   const total = ratings.length;

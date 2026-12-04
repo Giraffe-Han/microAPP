@@ -6,23 +6,23 @@
       <MetricCard label="待处理" :value="stats.overview.pendingOrders" value-color="#ff9f0a" sub="需跟进" />
       <MetricCard label="处理中" :value="stats.overview.processingOrders" value-color="#0071e3" />
       <MetricCard label="已完成" :value="stats.overview.completedOrders" value-color="#34c759" />
-      <MetricCard v-if="isAdmin || isDslAdmin" label="赛事报名" :value="stats.overview.totalCompetition" value-color="#5856d6" />
-      <MetricCard v-if="isAdmin" label="用户数" :value="stats.overview.totalUsers" />
+      <MetricCard v-if="showCompetition" label="赛事报名" :value="stats.overview.totalCompetition" value-color="#5856d6" />
+      <MetricCard v-if="showUsers" label="用户数" :value="stats.overview.totalUsers" />
     </div>
 
     <!-- Charts -->
     <div class="charts-row">
-      <div class="chart-card" :class="isAdmin || isDslAdmin ? 'chart-wide' : 'chart-full'">
+      <div class="chart-card" :class="showCompetition ? 'chart-wide' : 'chart-full'">
         <h3 class="chart-title">订单趋势（近14天）</h3>
         <v-chart :option="trendOption" autoresize class="chart" />
       </div>
-      <div v-if="isAdmin || isDslAdmin" class="chart-card chart-narrow">
+      <div v-if="showCompetition" class="chart-card chart-narrow">
         <h3 class="chart-title">赛事报名分布</h3>
         <v-chart :option="pieOption" autoresize class="chart" />
       </div>
     </div>
 
-    <div class="charts-row" v-if="isAdmin">
+    <div class="charts-row" v-if="showUsers">
       <div class="chart-card chart-wide">
         <h3 class="chart-title">用户增长</h3>
         <v-chart :option="userGrowthOption" autoresize class="chart" />
@@ -33,7 +33,7 @@
       </div>
     </div>
 
-    <div class="charts-row" v-if="!isAdmin">
+    <div class="charts-row" v-if="!showUsers">
       <div class="chart-card chart-full">
         <h3 class="chart-title">订单状态分布</h3>
         <v-chart :option="statusOption" autoresize class="chart" />
@@ -59,12 +59,18 @@ import { showFailToast } from 'vant'
 import MetricCard from './components/MetricCard.vue'
 import { useAuth } from './composables/useAuth'
 
-const { userRole, isAdmin, isDslAdmin, isStudyAdmin } = useAuth()
+const { user, isAdmin, hasPermission, canAccessService } = useAuth()
+
+const SCOPE_LABELS = { '9': '研学', '13': '赛事' }
+
+const showCompetition = computed(() => canAccessService('13'))
+const showUsers = computed(() => hasPermission('user:read'))
 
 const roleLabel = computed(() => {
-  if (isStudyAdmin.value) return '研学'
-  if (isDslAdmin.value) return '赛事'
-  return '所有服务'
+  if (isAdmin.value) return '所有服务'
+  const scopes = user.value?.serviceScopes || []
+  if (scopes.length === 1 && SCOPE_LABELS[scopes[0]]) return SCOPE_LABELS[scopes[0]]
+  return '负责服务'
 })
 
 use([CanvasRenderer, LineChart, PieChart, BarChart, TitleComponent, TooltipComponent, LegendComponent, GridComponent])

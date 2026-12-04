@@ -146,6 +146,7 @@ import { ref, computed, onMounted } from 'vue'
 import axios from '@/utils/http'
 import { showFailToast, showSuccessToast } from 'vant'
 import DataToolbar from '../components/DataToolbar.vue'
+import { exportApplications } from '../composables/useExport'
 
 const list = ref([])
 const showCalendar = ref(false)
@@ -204,7 +205,8 @@ const onConfirmDate = (values) => {
 
 const fetchData = async () => {
   try {
-    const params = { role: 'admin' }
+    // 数据范围由服务端按当前账号过滤
+    const params = {}
     if (startDate.value) params.startDate = startDate.value
     if (endDate.value) params.endDate = endDate.value
     const res = await axios.get('/api/list', { params })
@@ -240,15 +242,12 @@ const onUpdateStatus = async ({ selectedOptions }) => {
 }
 
 const handleExport = () => {
-  let url = `/api/export?role=admin&`
-  if (startDate.value) url += `startDate=${startDate.value.toISOString()}&`
-  if (endDate.value) url += `endDate=${endDate.value.toISOString()}&`
-  window.open(url, '_blank')
+  exportApplications({ startDate: startDate.value, endDate: endDate.value })
 }
 
 const handleSelectiveExport = () => {
   if (selectedIds.value.length === 0) return
-  window.open(`/api/export?ids=${selectedIds.value.join(',')}&role=admin`, '_blank')
+  exportApplications({ ids: selectedIds.value.join(',') })
 }
 
 onMounted(fetchData)

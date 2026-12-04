@@ -38,11 +38,13 @@
             name="password"
             label="密码"
             placeholder="请设置登录密码"
+            autocomplete="new-password"
             :rules="[
               { required: true, message: '请设置密码' },
-              { pattern: /^.{6,}$/, message: '密码至少6位' }
+              { validator: validatePassword }
             ]"
           />
+          <div class="password-hint">{{ passwordRuleText }}</div>
           <van-field
             v-model="form.confirmPassword"
             type="password"
@@ -113,6 +115,7 @@ import { useRouter } from 'vue-router'
 import { showSuccessToast, showFailToast } from 'vant'
 import axios, { authStorage } from '@/utils/http'
 import { smartBack } from '@/utils/miniprogram'
+import { checkPassword, passwordHint } from '@/utils/password'
 
 const router = useRouter()
 const onBack = () => smartBack(router)
@@ -153,6 +156,11 @@ const loadCaptcha = async () => {
 const validateConfirmPassword = (value) => {
   return value === form.value.password
 }
+
+const passwordRuleText = `密码需为 ${passwordHint()}`
+
+// 返回字符串即为校验失败的提示
+const validatePassword = (value) => checkPassword(value, { accounts: [form.value.phone] }) || true
 
 // 隐私政策/用户协议明示同意：默认不勾选，未勾选不得注册
 const agreed = ref(false)
@@ -251,6 +259,14 @@ onMounted(loadCaptcha)
   font-size: 12px;
   color: #969799;
   text-align: right;
+}
+
+.password-hint {
+  padding: 0 16px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #969799;
+  background: #fff;
 }
 
 .agreement-check {

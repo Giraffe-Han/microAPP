@@ -22,6 +22,12 @@ function sanitizeString(str) {
 }
 
 /**
+ * 密码字段原样保留：消毒会去掉首尾空格和 javascript: 等片段，
+ * 若注册/改密时被改写、登录时未改写，用户将无法用自己设置的密码登录
+ */
+const RAW_FIELDS = new Set(['password', 'oldPassword', 'newPassword', 'confirmPassword']);
+
+/**
  * 消毒对象的所有字符串字段
  */
 function sanitizeObject(obj) {
@@ -30,7 +36,9 @@ function sanitizeObject(obj) {
   const sanitized = {};
 
   for (const [key, value] of Object.entries(obj)) {
-    if (typeof value === 'string') {
+    if (RAW_FIELDS.has(key)) {
+      sanitized[key] = value;
+    } else if (typeof value === 'string') {
       sanitized[key] = sanitizeString(value);
     } else if (Array.isArray(value)) {
       sanitized[key] = value.map(item =>

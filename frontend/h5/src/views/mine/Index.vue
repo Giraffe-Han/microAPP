@@ -43,7 +43,7 @@
     <div class="menu-section">
       <van-cell-group inset>
         <van-cell
-          v-if="user && (user.role === 'admin' || user.role === 'dsl_admin' || user.role === 'study_admin')"
+          v-if="canAccessAdmin(user)"
           title="后台管理"
           icon="setting-o"
           is-link
@@ -160,6 +160,7 @@ import { ref, onMounted } from 'vue'
 import { showDialog, showToast, showFailToast, showConfirmDialog } from 'vant'
 import axios, { authStorage } from '@/utils/http'
 import { useRouter } from 'vue-router'
+import { canAccessAdmin } from '@/utils/permission'
 
 const router = useRouter()
 const totalCount = ref(0)

@@ -17,6 +17,7 @@ const MEDICAL_CONTACTS_FILE = path.join(__dirname, 'medical_contacts.json');
 const MEDICAL_RATINGS_FILE = path.join(__dirname, 'medical_ratings.json');
 const MEDICAL_SMS_LOGS_FILE = path.join(__dirname, 'medical_sms_logs.json');
 const ACCOUNT_REQUESTS_FILE = path.join(__dirname, 'account_requests.json');
+const AUDIT_LOGS_FILE = path.join(__dirname, 'audit_logs.json');
 
 const JSON_KEYS = {
     applications: 'applications',
@@ -31,7 +32,8 @@ const JSON_KEYS = {
     medical_contacts: 'medical_contacts',
     medical_ratings: 'medical_ratings',
     medical_sms_logs: 'medical_sms_logs',
-    account_requests: 'account_requests'
+    account_requests: 'account_requests',
+    audit_logs: 'audit_logs'
 };
 
 function readJsonFile(filePath, fallback) {
@@ -106,6 +108,9 @@ async function initStorage() {
     if (!fs.existsSync(ACCOUNT_REQUESTS_FILE)) {
         fs.writeFileSync(ACCOUNT_REQUESTS_FILE, JSON.stringify([]));
     }
+    if (!fs.existsSync(AUDIT_LOGS_FILE)) {
+        fs.writeFileSync(AUDIT_LOGS_FILE, JSON.stringify([]));
+    }
 }
 
 async function readJsonStore(key, fallback) {
@@ -137,6 +142,8 @@ async function readJsonStore(key, fallback) {
                 return readJsonFile(MEDICAL_SMS_LOGS_FILE, fallback);
             case JSON_KEYS.account_requests:
                 return readJsonFile(ACCOUNT_REQUESTS_FILE, fallback);
+            case JSON_KEYS.audit_logs:
+                return readJsonFile(AUDIT_LOGS_FILE, fallback);
             default:
                 return fallback;
         }
@@ -190,6 +197,8 @@ async function writeJsonStore(key, data) {
                 return writeJsonFile(MEDICAL_SMS_LOGS_FILE, data);
             case JSON_KEYS.account_requests:
                 return writeJsonFile(ACCOUNT_REQUESTS_FILE, data);
+            case JSON_KEYS.audit_logs:
+                return writeJsonFile(AUDIT_LOGS_FILE, data);
             default:
                 return false;
         }
@@ -350,6 +359,17 @@ async function writeAccountRequestsDB(data) {
     return writeJsonStore(JSON_KEYS.account_requests, data);
 }
 
+// ==================== 操作审计日志存储 ====================
+// 日志只追加、读取频率低，不走缓存
+
+async function readAuditLogsDB() {
+    return readJsonStore(JSON_KEYS.audit_logs, []);
+}
+
+async function writeAuditLogsDB(data) {
+    return writeJsonStore(JSON_KEYS.audit_logs, data);
+}
+
 module.exports = {
     initStorage,
     readUsersDB,
@@ -377,6 +397,8 @@ module.exports = {
     readMedicalSmsLogsDB,
     writeMedicalSmsLogsDB,
     readAccountRequestsDB,
-    writeAccountRequestsDB
+    writeAccountRequestsDB,
+    readAuditLogsDB,
+    writeAuditLogsDB
 };
 

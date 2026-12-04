@@ -3,24 +3,47 @@
  * 集中管理所有敏感配置,避免硬编码
  */
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const LEGACY_DEFAULT_JWT_SECRET = 'change-this-to-random-string-in-production';
+
+/**
+ * JWT 密钥来源：优先环境变量 JWT_SECRET；未配置时在本地生成随机密钥并持久化到文件，
+ * 保证不会再使用代码内的公开默认值（可被任意人用来伪造令牌）。
+ * 密钥文件已加入 .gitignore，重启后保持不变，已登录用户无需重新登录。
+ */
+function resolveJwtSecret() {
+  const fromEnv = process.env.JWT_SECRET;
+  if (fromEnv && fromEnv !== LEGACY_DEFAULT_JWT_SECRET) {
+    return { secret: fromEnv, source: 'env' };
+  }
+
+  const secretFile = process.env.JWT_SECRET_FILE || path.join(__dirname, '.jwt-secret');
+  try {
+    if (fs.existsSync(secretFile)) {
+      const stored = fs.readFileSync(secretFile, 'utf8').trim();
+      if (stored.length >= 32) return { secret: stored, source: 'file' };
+    }
+    const generated = crypto.randomBytes(48).toString('hex');
+    fs.writeFileSync(secretFile, generated, { mode: 0o600 });
+    return { secret: generated, source: 'file' };
+  } catch (err) {
+    // 文件不可写时退化为进程内随机密钥：安全但重启后需重新登录
+    return { secret: crypto.randomBytes(48).toString('hex'), source: 'ephemeral', error: err.message };
+  }
+}
+
+const jwtSecret = resolveJwtSecret();
 
 // 从环境变量读取配置,提供安全的默认值
 const config = {
   // JWT 配置
   jwt: {
-    secret: process.env.JWT_SECRET || 'change-this-to-random-string-in-production',
+    secret: jwtSecret.secret,
+    secretSource: jwtSecret.source,
     accessTokenTTL: process.env.ACCESS_TOKEN_TTL || '30m',
     refreshTokenTTL: process.env.REFRESH_TOKEN_TTL || '7d'
-  },
-
-  // 管理员配置
-  admin: {
-    superAdminPhone: process.env.SUPER_ADMIN_PHONE || 'wzdkjjfzyxgs',
-    // 管理员默认密码(首次使用后必须修改)
-    defaultPasswords: {
-      dslAdmin: process.env.DSL_ADMIN_PASSWORD || crypto.randomBytes(16).toString('hex'),
-      studyAdmin: process.env.STUDY_ADMIN_PASSWORD || crypto.randomBytes(16).toString('hex')
-    }
   },
 
   // 微信配置
@@ -39,9 +62,9 @@ const config = {
     apiKey: process.env.SSO_API_KEY || ''
   },
 
-  // 图形验证码配置
+  // 图形验证码配置（登录、注册、发送短信验证码）
   captcha: {
-    // 设为 0 可关闭注册图形验证（仅建议本地调试使用）
+    // 设为 0 可关闭图形验证（仅建议本地调试使用）
     enabled: process.env.CAPTCHA_ENABLED !== '0',
     length: parseInt(process.env.CAPTCHA_LENGTH) || 4,
     ttl: parseInt(process.env.CAPTCHA_TTL_MS) || 3 * 60 * 1000
@@ -56,8 +79,8 @@ const config = {
     codeLength: parseInt(process.env.SMS_CODE_LENGTH) || 6,
     codeTTL: parseInt(process.env.SMS_CODE_TTL_MS) || 5 * 60 * 1000,
     resendInterval: parseInt(process.env.SMS_RESEND_INTERVAL_MS) || 60 * 1000,
-    // 非生产环境接口回传验证码，便于未接入服务商时联调
-    exposeDevCode: process.env.NODE_ENV !== 'production',
+    // 仅显式开启时接口回传验证码（本地联调用），未设置 NODE_ENV 的服务器不会回传
+    exposeDevCode: process.env.SMS_EXPOSE_DEV_CODE === '1' || process.env.NODE_ENV === 'development',
     aliyun: {
       accessKeyId: process.env.SMS_ALIYUN_ACCESS_KEY_ID || '',
       accessKeySecret: process.env.SMS_ALIYUN_ACCESS_KEY_SECRET || '',
@@ -97,6 +120,8 @@ const config = {
   server: {
     port: parseInt(process.env.PORT) || 3000,
     env: process.env.NODE_ENV || 'development',
+    // 反向代理信任范围：默认只信任本机与内网地址（Nginx 容器 172.17.x）传来的 X-Forwarded-For
+    trustProxy: process.env.TRUST_PROXY || 'loopback, linklocal, uniquelocal',
     corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:5173',
     baseUrl: process.env.BASE_URL || 'http://localhost:3000',
     frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173'
@@ -113,8 +138,8 @@ const config = {
 function validateConfig() {
   const warnings = [];
 
-  if (config.jwt.secret === 'change-this-to-random-string-in-production') {
-    warnings.push('WARNING: JWT_SECRET is using default value. Set a strong secret in production!');
+  if (config.jwt.secretSource === 'ephemeral') {
+    warnings.push('WARNING: JWT secret file is not writable, using an in-memory secret. Users must re-login after restart. Set JWT_SECRET in .env.');
   }
 
   if (!config.wechat.appId || !config.wechat.appSecret) {
@@ -128,6 +153,9 @@ function validateConfig() {
   if (config.server.env === 'production') {
     if (config.jwt.secret.length < 32) {
       throw new Error('JWT_SECRET must be at least 32 characters in production');
+    }
+    if (!config.captcha.enabled) {
+      warnings.push('WARNING: CAPTCHA_ENABLED=0 in production. Login/register are not protected against automated attempts.');
     }
   }
 
@@ -143,10 +171,10 @@ function printConfig() {
   console.log(`Environment: ${config.server.env}`);
   console.log(`Port: ${config.server.port}`);
   console.log(`Database: ${config.database.usePostgres ? 'PostgreSQL' : 'JSON File'}`);
-  console.log(`JWT Secret: ${config.jwt.secret.substring(0, 8)}...`);
+  console.log(`JWT Secret: ${config.jwt.secretSource === 'env' ? 'from JWT_SECRET' : config.jwt.secretSource === 'file' ? 'from .jwt-secret file' : 'ephemeral'}`);
   console.log(`WeChat AppID: ${config.wechat.appId ? 'configured' : 'not set'}`);
   console.log(`WeChat MP AppID: ${config.wechat.mpAppId ? 'configured' : 'not set'}`);
-  console.log(`Register Captcha: ${config.captcha.enabled ? 'enabled' : 'disabled'}`);
+  console.log(`Captcha (login/register): ${config.captcha.enabled ? 'enabled' : 'disabled'}`);
   console.log(`SMS Provider: ${config.sms.provider}`);
   console.log('=====================');
 }

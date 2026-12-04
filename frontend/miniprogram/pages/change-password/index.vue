@@ -1,7 +1,7 @@
 <template>
   <view class="cp-page">
     <view v-if="forced" class="cp-notice">
-      <text>管理员已重置您的账号密码。为保障账号安全，请设置您自己的新密码后继续使用。</text>
+      <text>{{ forcedNotice }}</text>
     </view>
 
     <view class="form-box">
@@ -11,8 +11,9 @@
       </view>
       <view class="input-item">
         <text class="label">新密码</text>
-        <input class="input" v-model="newPassword" password placeholder="请输入新密码（至少6位）" />
+        <input class="input" v-model="newPassword" password placeholder="请输入新密码" />
       </view>
+      <view class="password-hint">密码需为 {{ ruleText }}</view>
       <view class="input-item">
         <text class="label">确认密码</text>
         <input class="input" v-model="confirmPassword" password placeholder="请再次输入新密码" />
@@ -31,12 +32,30 @@
 import { ref } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
 import { request, authStorage } from '../../utils/request'
+import { checkPassword, passwordHint } from '../../utils/password'
 
 const forced = ref(false)
 const loading = ref(false)
 const oldPassword = ref('')
 const newPassword = ref('')
 const confirmPassword = ref('')
+
+function readCachedUser() {
+  try {
+    const stored = uni.getStorageSync('user')
+    return stored ? JSON.parse(stored) : {}
+  } catch (e) {
+    return {}
+  }
+}
+
+const cachedUser = readCachedUser()
+// 后台账号、root 的密码长度要求更高
+const level = cachedUser.roleLevel || 0
+const ruleText = passwordHint(level)
+const forcedNotice = cachedUser.mustChangePasswordReason === 'weak_password'
+  ? '平台已升级密码安全规则，您当前的密码强度不足。为保障账号安全，请设置新密码后继续使用。'
+  : '管理员已重置您的账号密码。为保障账号安全，请设置您自己的新密码后继续使用。'
 
 onLoad((options) => {
   forced.value = !!(options && (options.forced === '1' || options.forced === 'true'))
@@ -50,8 +69,13 @@ onLoad((options) => {
 })
 
 const onSubmit = async () => {
-  if (!newPassword.value || newPassword.value.length < 6) {
-    uni.showToast({ title: '新密码至少6位', icon: 'none' })
+  const weakReason = checkPassword(newPassword.value, {
+    level,
+    accounts: [cachedUser.phone, cachedUser.username]
+  })
+  if (weakReason) {
+    // 提示较长，toast 会被截断
+    uni.showModal({ title: '密码强度不足', content: weakReason, showCancel: false })
     return
   }
   if (newPassword.value !== confirmPassword.value) {
@@ -78,6 +102,7 @@ const onSubmit = async () => {
       if (stored) {
         const u = JSON.parse(stored)
         u.mustChangePassword = false
+        delete u.mustChangePasswordReason
         uni.setStorageSync('user', JSON.stringify(u))
       }
     } catch (e) { /* ignore */ }
@@ -148,6 +173,13 @@ const onLogout = () => {
 .input {
   flex: 1;
   font-size: 15px;
+}
+
+.password-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #969799;
+  margin-top: -8px;
 }
 
 .submit-btn {

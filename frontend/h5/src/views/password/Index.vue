@@ -9,7 +9,7 @@
     <div class="cp-container">
       <div v-if="forced" class="cp-notice">
         <van-icon name="info-o" />
-        <span>管理员已重置您的账号密码。为保障账号安全，请设置您自己的新密码后继续使用。</span>
+        <span>{{ forcedNotice }}</span>
       </div>
 
       <van-form @submit="onSubmit">
@@ -28,12 +28,14 @@
             type="password"
             name="newPassword"
             label="新密码"
-            placeholder="请输入新密码（至少6位）"
+            placeholder="请输入新密码"
+            autocomplete="new-password"
             :rules="[
               { required: true, message: '请填写新密码' },
-              { pattern: /^.{6,}$/, message: '密码至少6位' }
+              { validator: validateNew }
             ]"
           />
+          <div class="password-hint">密码需为 {{ ruleText }}</div>
           <van-field
             v-model="form.confirmPassword"
             type="password"
@@ -64,6 +66,7 @@ import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { showSuccessToast, showFailToast } from 'vant'
 import axios, { authStorage } from '@/utils/http'
+import { checkPassword, passwordHint } from '@/utils/password'
 
 const route = useRoute()
 const router = useRouter()
@@ -71,6 +74,28 @@ const router = useRouter()
 const forced = computed(() => route.query.forced === '1' || route.query.forced === 'true')
 const loading = ref(false)
 const form = ref({ oldPassword: '', newPassword: '', confirmPassword: '' })
+
+const cachedUser = (() => {
+  try {
+    return JSON.parse(localStorage.getItem('user') || 'null') || {}
+  } catch (e) {
+    return {}
+  }
+})()
+
+// 后台账号、root 的密码长度要求更高
+const level = cachedUser.roleLevel || 0
+const ruleText = passwordHint(level)
+
+const forcedNotice = cachedUser.mustChangePasswordReason === 'weak_password'
+  ? '平台已升级密码安全规则，您当前的密码强度不足。为保障账号安全，请设置新密码后继续使用。'
+  : '管理员已重置您的账号密码。为保障账号安全，请设置您自己的新密码后继续使用。'
+
+// 返回字符串即为校验失败的提示
+const validateNew = (value) => checkPassword(value, {
+  level,
+  accounts: [cachedUser.phone, cachedUser.username]
+}) || true
 
 const validateConfirm = (value) => value === form.value.newPassword
 
@@ -111,7 +136,10 @@ const onSubmit = async () => {
     // 同步本地缓存的用户标记，避免重复触发强制改密
     try {
       const cached = JSON.parse(localStorage.getItem('user') || 'null')
-      if (cached) localStorage.setItem('user', JSON.stringify({ ...cached, mustChangePassword: false }))
+      if (cached) {
+        const { mustChangePasswordReason, ...rest } = cached
+        localStorage.setItem('user', JSON.stringify({ ...rest, mustChangePassword: false }))
+      }
     } catch (e) { /* ignore */ }
 
     showSuccessToast('密码修改成功')
@@ -152,6 +180,14 @@ const onSubmit = async () => {
 
 .cp-notice .van-icon {
   margin-top: 2px;
+}
+
+.password-hint {
+  padding: 0 16px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #969799;
+  background: #fff;
 }
 
 .cp-logout {

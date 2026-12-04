@@ -2,15 +2,13 @@
   <div class="admin-layout">
     <AdminSidebar
       v-model="sidebarOpen"
-      :is-admin="isAdmin"
-      :is-dsl-admin="isDslAdmin"
-      :is-study-admin="isStudyAdmin"
+      :user="user"
     />
 
     <div class="admin-main">
       <AdminHeader
         :title="pageTitle"
-        :user-role="userRole"
+        :user="user"
         @toggle-sidebar="sidebarOpen = !sidebarOpen"
       />
       <main class="admin-content">
@@ -27,7 +25,7 @@ import AdminSidebar from './components/AdminSidebar.vue'
 import AdminHeader from './components/AdminHeader.vue'
 import { useAuth } from './composables/useAuth'
 
-const { userRole, isAdmin, isDslAdmin, isStudyAdmin, refreshCurrentUser } = useAuth()
+const { user, refreshCurrentUser } = useAuth()
 const sidebarOpen = ref(false)
 const route = useRoute()
 
@@ -41,6 +39,7 @@ const titleMap = {
   '/admin/config': '服务配置',
   '/admin/settings': '系统设置',
   '/admin/reviews': '评价管理',
+  '/admin/audit-logs': '操作日志',
   '/admin/medical/orders': '配送订单管理',
   '/admin/medical/certifications': '认证审核',
   '/admin/medical/pads': '起降场管理'

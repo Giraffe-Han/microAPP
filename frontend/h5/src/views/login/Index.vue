@@ -50,7 +50,28 @@
               placeholder="请输入密码"
               :rules="[{ required: true, message: '请填写密码' }]"
             />
+            <van-field
+              v-model="loginForm.captchaCode"
+              name="captchaCode"
+              label="验证码"
+              placeholder="请输入图形验证码"
+              maxlength="6"
+              autocomplete="off"
+              :rules="[{ required: true, message: '请填写图形验证码' }]"
+            >
+              <template #button>
+                <img
+                  v-if="captcha.image"
+                  :src="captcha.image"
+                  class="captcha-img"
+                  alt="图形验证码"
+                  @click="loadCaptcha"
+                />
+                <van-loading v-else type="spinner" size="18" />
+              </template>
+            </van-field>
           </van-cell-group>
+          <div class="captcha-tip">看不清？点击图片刷新</div>
           <div style="margin: 24px 16px;">
             <van-button round block type="primary" native-type="submit" :loading="loading">
               登录
@@ -106,6 +127,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { showSuccessToast, showFailToast } from 'vant'
 import axios, { authStorage } from '@/utils/http'
 import { smartBack } from '@/utils/miniprogram'
+import { canAccessAdmin } from '@/utils/permission'
 
 const router = useRouter()
 const route = useRoute()
@@ -135,8 +157,33 @@ const loginSettings = ref({
 
 const loginForm = ref({
   username: '',
-  password: ''
+  password: '',
+  captchaCode: ''
 })
+
+const captcha = ref({
+  captchaId: '',
+  image: ''
+})
+
+// 验证码在服务端一次性消费，每次登录失败都需重新拉取
+const loadCaptcha = async () => {
+  captcha.value.image = ''
+  loginForm.value.captchaCode = ''
+  try {
+    const res = await axios.get('/api/auth/captcha')
+    if (!res.data?.success) {
+      throw new Error(res.data?.message || '获取验证码失败')
+    }
+    captcha.value = {
+      captchaId: res.data.captchaId,
+      image: res.data.image
+    }
+  } catch (error) {
+    console.error(error)
+    showFailToast('图形验证码加载失败，请点击图片重试')
+  }
+}
 
 const goHome = () => {
   router.replace('/home')
@@ -157,7 +204,9 @@ const onPasswordLogin = async (values) => {
     const res = await axios.post('/api/auth/login', {
       phone: values.username,
       username: values.username,
-      password: values.password
+      password: values.password,
+      captchaId: captcha.value.captchaId,
+      captchaCode: values.captchaCode
     })
     if (!res.data?.success) {
       throw new Error(res.data?.message || '登录失败')
@@ -166,7 +215,7 @@ const onPasswordLogin = async (values) => {
     authStorage.setTokens(res.data.accessToken, res.data.refreshToken)
     showSuccessToast('登录成功')
     
-    // 管理员重置密码后，强制用户先设置自己的新密码
+    // 管理员重置密码、或密码不符合现行规则时，强制用户先设置自己的新密码
     if (res.data.user?.mustChangePassword) {
       router.replace('/change-password?forced=1')
       return
@@ -174,7 +223,7 @@ const onPasswordLogin = async (values) => {
 
     // 根据用户角色跳转
     const user = res.data.user
-    if (user.role === 'admin' || user.role === 'dsl_admin' || user.role === 'study_admin') {
+    if (canAccessAdmin(user)) {
       router.push('/admin')
     } else {
       router.push('/home')
@@ -182,6 +231,7 @@ const onPasswordLogin = async (values) => {
   } catch (error) {
     console.error(error)
     showFailToast(error?.response?.data?.message || error?.message || '登录失败')
+    loadCaptcha()
   } finally {
     loading.value = false
   }
@@ -234,7 +284,7 @@ const handleWechatCallback = () => {
       showSuccessToast('微信授权登录成功')
       
       // 根据用户角色跳转
-      if (user.role === 'admin' || user.role === 'dsl_admin' || user.role === 'study_admin') {
+      if (canAccessAdmin(user)) {
         router.push('/admin')
       } else {
         router.push('/home')
@@ -290,7 +340,10 @@ onMounted(() => {
     ssoLogin(code.trim()).catch((error) => {
       console.error('Auto SSO login failed:', error)
       showFailToast(error?.response?.data?.message || error?.message || '自动登录失败，请使用账号密码登录')
+      loadCaptcha()
     })
+  } else {
+    loadCaptcha()
   }
 })
 </script>
@@ -337,6 +390,21 @@ onMounted(() => {
 
 .login-form {
   margin-top: 16px;
+}
+
+.captcha-img {
+  display: block;
+  width: 96px;
+  height: 36px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.captcha-tip {
+  margin: 8px 32px 0;
+  font-size: 12px;
+  color: #969799;
+  text-align: right;
 }
 
 .action-links {

@@ -18,19 +18,13 @@ import { computed } from 'vue'
 
 const props = defineProps({
   title: { type: String, default: '' },
-  userRole: { type: String, default: 'user' }
+  user: { type: Object, default: null }
 })
 
 defineEmits(['toggle-sidebar'])
 
-const userStr = localStorage.getItem('user')
-const user = userStr ? JSON.parse(userStr) : null
-const userName = user?.name || user?.phone || '管理员'
-
-const roleLabel = computed(() => {
-  const map = { admin: '管理员', dsl_admin: 'DSL管理', user: '用户' }
-  return map[props.userRole] || props.userRole
-})
+const userName = computed(() => props.user?.name || props.user?.username || props.user?.phone || '管理员')
+const roleLabel = computed(() => props.user?.roleLabel || props.user?.role || '')
 </script>
 
 <style scoped>

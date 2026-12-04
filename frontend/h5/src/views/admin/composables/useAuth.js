@@ -1,29 +1,42 @@
 import { ref, computed } from 'vue'
 import axios, { authStorage } from '@/utils/http'
+import {
+  getStoredUser,
+  hasPermission as userHasPermission,
+  canAccessService as userCanAccessService,
+  hasFullScope,
+  canAccessAdmin as userCanAccessAdmin,
+  isRoot as userIsRoot,
+  getVisibleMenus
+} from '@/utils/permission'
 
-const SUPER_ADMIN_PHONE = 'wzdkjjfzyxgs'
+// 后台各页面共享同一份当前用户，刷新后菜单与按钮同步更新
+const currentUser = ref(getStoredUser())
 
 export function useAuth() {
-  const userStr = localStorage.getItem('user')
-  const user = userStr ? JSON.parse(userStr) : null
-  const userRole = ref(user ? user.role : 'user')
-  const isSuperAdmin = ref(user ? user.phone === SUPER_ADMIN_PHONE : false)
+  // 登录/路由守卫会直接写 localStorage，这里重新同步一次，避免沿用上一个账号的信息
+  currentUser.value = getStoredUser()
 
-  const isAdmin = computed(() => userRole.value === 'admin')
-  const isDslAdmin = computed(() => userRole.value === 'dsl_admin')
-  const isStudyAdmin = computed(() => userRole.value === 'study_admin')
-  const canManage = computed(() => isAdmin.value || isDslAdmin.value || isStudyAdmin.value)
+  const userRole = computed(() => currentUser.value?.role || 'user')
+  const roleLabel = computed(() => currentUser.value?.roleLabel || '')
+  const isRoot = computed(() => userIsRoot(currentUser.value))
+  // 不限数据范围的管理员（root / admin）
+  const isAdmin = computed(() => hasFullScope(currentUser.value) && userCanAccessAdmin(currentUser.value))
+  const canManage = computed(() => userCanAccessAdmin(currentUser.value))
+  const visibleMenus = computed(() => getVisibleMenus(currentUser.value))
+
+  const hasPermission = (permission) => userHasPermission(currentUser.value, permission)
+  const canAccessService = (serviceId) => userCanAccessService(currentUser.value, serviceId)
 
   const refreshCurrentUser = async () => {
     const accessToken = authStorage.getAccessToken()
-    if (!accessToken) return
+    if (!accessToken) return currentUser.value
     try {
       const res = await axios.get('/api/auth/me')
       if (res.data?.success) {
-        const current = res.data.user || {}
+        const current = res.data.user || null
         localStorage.setItem('user', JSON.stringify(current))
-        userRole.value = current.role || 'user'
-        isSuperAdmin.value = current.phone === SUPER_ADMIN_PHONE
+        currentUser.value = current
       }
     } catch (error) {
       // 仅在明确的认证失败(401)时清除登录状态
@@ -31,18 +44,22 @@ export function useAuth() {
       if (error?.response?.status === 401) {
         authStorage.clearTokens()
         localStorage.removeItem('user')
+        currentUser.value = null
       }
     }
+    return currentUser.value
   }
 
   return {
+    user: currentUser,
     userRole,
-    isSuperAdmin,
+    roleLabel,
+    isRoot,
     isAdmin,
-    isDslAdmin,
-    isStudyAdmin,
     canManage,
-    refreshCurrentUser,
-    SUPER_ADMIN_PHONE
+    visibleMenus,
+    hasPermission,
+    canAccessService,
+    refreshCurrentUser
   }
 }

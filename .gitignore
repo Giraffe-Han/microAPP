@@ -20,8 +20,20 @@ backend/medical_contacts.json
 backend/medical_pads.json
 backend/medical_ratings.json
 backend/medical_sms_logs.json
+backend/account_requests.json
+backend/audit_logs.json
 backend/public/uploads/
 backend/.image-cache/
+# 未配置 JWT_SECRET 时自动生成的密钥、权限迁移前的数据备份
+backend/.jwt-secret
+backend/backups/
+# 本地隔离测试副本含合成数据及密钥文件，不作为发布内容
+/.smoke-backend/
+/.workbuddy/
+# 生产证书不得进入版本库；忽略规则不会自动取消已有暂存
+/docs/ssl cert/
+*.key
+*.pem
 
 # ============================================
 # Node.js Dependencies

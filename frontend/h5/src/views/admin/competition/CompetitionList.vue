@@ -123,9 +123,9 @@ import axios from '@/utils/http'
 import { showFailToast, showSuccessToast } from 'vant'
 import DataToolbar from '../components/DataToolbar.vue'
 import MetricCard from '../components/MetricCard.vue'
-import { useAuth } from '../composables/useAuth'
+import { exportApplications } from '../composables/useExport'
 
-const { userRole } = useAuth()
+const COMPETITION_SERVICE_ID = '13'
 
 const list = ref([])
 const showCalendar = ref(false)
@@ -228,7 +228,8 @@ const onConfirmDate = (values) => {
 
 const fetchData = async () => {
   try {
-    const params = { role: userRole.value }
+    // 数据范围由服务端按当前账号过滤
+    const params = {}
     if (startDate.value) params.startDate = startDate.value
     if (endDate.value) params.endDate = endDate.value
     const res = await axios.get('/api/list', { params })
@@ -264,17 +265,18 @@ const onUpdateStatus = async ({ selectedOptions }) => {
 }
 
 const handleExport = () => {
-  let url = `/api/export?role=${userRole.value}&serviceId=13&`
-  if (startDate.value) url += `startDate=${startDate.value.toISOString()}&`
-  if (endDate.value) url += `endDate=${endDate.value.toISOString()}&`
-  if (selectedRole.value !== 'all') url += `competitionRole=${selectedRole.value}&`
-  if (selectedStatus.value !== 'all') url += `status=${selectedStatus.value}`
-  window.open(url, '_blank')
+  exportApplications({
+    serviceId: COMPETITION_SERVICE_ID,
+    startDate: startDate.value,
+    endDate: endDate.value,
+    competitionRole: selectedRole.value,
+    status: selectedStatus.value
+  })
 }
 
 const handleSelectiveExport = () => {
   if (selectedIds.value.length === 0) return
-  window.open(`/api/export?ids=${selectedIds.value.join(',')}&role=${userRole.value}`, '_blank')
+  exportApplications({ ids: selectedIds.value.join(',') })
 }
 
 onMounted(fetchData)

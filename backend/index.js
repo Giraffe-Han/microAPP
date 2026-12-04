@@ -16,15 +16,45 @@ const { queryMemberByAuthCode } = require('./platformAuth');
 const { config, validateConfig, printConfig } = require('./config');
 const { logger } = require('./logger');
 const { sanitizeBody } = require('./middleware/validation');
-const { rateLimit } = require('./middleware/auth');
+const {
+    authRequired,
+    optionalAuth: authOptional,
+    permissionRequired,
+    rateLimit,
+    checkLoginAllowed,
+    recordLoginFailure,
+    clearLoginFailures
+} = require('./middleware/auth');
+const {
+    toPublicUser,
+    hasPermission,
+    getRoleLevel,
+    getServiceScopes,
+    canAccessService,
+    filterByServiceScope,
+    canManageUser
+} = require('./permissions');
+const { audit } = require('./audit');
+const { changeUserRole } = require('./userRoles');
 const { errorHandler, notFoundHandler, asyncHandler } = require('./middleware/error');
-const { createCaptcha, verifyCaptcha, svgToPng } = require('./captcha');
+const { createCaptcha, verifyCaptcha, renderCaptchaImage } = require('./captcha');
+const { validatePassword } = require('./passwordPolicy');
 const { SmsScene, sendSmsCode, verifySmsCode } = require('./smsCode');
 const adminRouter = require('./routes/admin');
 const { router: medicalRouter, startTimeoutChecker } = require('./routes/medical');
 
 const app = express();
 const PORT = config.server.port;
+
+// 部署在 Nginx 之后：信任内网代理传来的 X-Forwarded-For，req.ip 才是真实客户端地址（限流/审计依赖）
+function parseTrustProxy(value) {
+    const v = String(value).trim().toLowerCase();
+    if (v === 'false' || v === '0' || v === '') return false;
+    if (v === 'true') return true;
+    if (/^\d+$/.test(v)) return parseInt(v, 10);
+    return String(value);
+}
+app.set('trust proxy', parseTrustProxy(config.server.trustProxy));
 
 // 验证配置
 const configValidation = validateConfig();
@@ -54,7 +84,6 @@ const {
 const JWT_SECRET = config.jwt.secret;
 const ACCESS_TOKEN_TTL = config.jwt.accessTokenTTL;
 const REFRESH_TOKEN_TTL = config.jwt.refreshTokenTTL;
-const SUPER_ADMIN_PHONE = config.admin.superAdminPhone;
 const WX_APPID = config.wechat.appId;
 const WX_SECRET = config.wechat.appSecret;
 const WX_MP_APPID = config.wechat.mpAppId;
@@ -105,11 +134,24 @@ if (!fs.existsSync(IMAGE_CACHE_DIR)) {
     fs.mkdirSync(IMAGE_CACHE_DIR, { recursive: true });
 }
 
+const PUBLIC_DIR = path.join(__dirname, 'public');
+const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp']);
+
+// 只允许读取 public 目录下的图片文件，防止 ../ 路径穿越读取 users.json 等数据文件
+function resolvePublicImage(url) {
+    if (typeof url !== 'string' || !url) return null;
+    const resolved = path.resolve(PUBLIC_DIR, url.replace(/^[\\/]+/, ''));
+    if (!resolved.startsWith(PUBLIC_DIR + path.sep)) return null;
+    if (!IMAGE_EXTENSIONS.has(path.extname(resolved).toLowerCase())) return null;
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return null;
+    return resolved;
+}
+
 app.get('/api/image', asyncHandler(async (req, res) => {
     const { url, width, quality, format: formatParam } = req.query;
-    const imagePath = url ? path.join(__dirname, 'public', url.replace(/^\//, '')) : null;
+    const imagePath = resolvePublicImage(url);
 
-    if (!imagePath || !fs.existsSync(imagePath)) {
+    if (!imagePath) {
         return res.status(404).json({ error: 'Image not found' });
     }
 
@@ -199,11 +241,8 @@ function hashToSeed(str) {
     return h >>> 0;
 }
 
-function sanitizeUser(user) {
-    if (!user) return null;
-    const { password, passwordHash, refreshToken, refreshTokenExpiresAt, wxSessionKey, ...safe } = user;
-    return safe;
-}
+// 对外返回的用户信息：去敏感字段并附带角色权限（见 permissions.js）
+const sanitizeUser = toPublicUser;
 
 function generateTokens(user) {
     const accessToken = jwt.sign(
@@ -221,61 +260,6 @@ function generateTokens(user) {
         accessToken,
         refreshToken,
         refreshTokenExpiresAt: decoded.exp ? decoded.exp * 1000 : null
-    };
-}
-
-async function findUserById(userId) {
-    const users = await readUsersDB();
-    return users.find(u => u.id === userId);
-}
-
-async function authRequired(req, res, next) {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    if (!token) {
-        return res.status(401).json({ success: false, message: '未登录或登录已过期' });
-    }
-    try {
-        const payload = jwt.verify(token, JWT_SECRET);
-        const user = await findUserById(payload.sub);
-        if (!user) {
-            return res.status(401).json({ success: false, message: '用户不存在或登录已失效' });
-        }
-        req.user = sanitizeUser(user);
-        next();
-    } catch (err) {
-        return res.status(401).json({ success: false, message: '登录已过期，请重新登录' });
-    }
-}
-
-async function authOptional(req, res, next) {
-    const authHeader = req.headers.authorization || '';
-    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
-    if (!token) {
-        return next();
-    }
-    try {
-        const payload = jwt.verify(token, JWT_SECRET);
-        const user = await findUserById(payload.sub);
-        if (user) {
-            req.user = sanitizeUser(user);
-        }
-    } catch (err) {
-        // ignore invalid token for optional auth
-    }
-    next();
-}
-
-function roleRequired(roles = []) {
-    return (req, res, next) => {
-        const user = req.user;
-        if (!user) {
-            return res.status(401).json({ success: false, message: '未登录或登录已过期' });
-        }
-        if (!roles.includes(user.role)) {
-            return res.status(403).json({ success: false, message: '无权限访问' });
-        }
-        next();
     };
 }
 
@@ -322,95 +306,59 @@ const storage = multer.diskStorage({
     }
 });
 
-const upload = multer({ storage: storage });
+// 只接收图片与视频；不接收 html/svg/js 等可在本站域名下执行脚本的文件
+const UPLOAD_ALLOWED_EXTENSIONS = new Set([
+    '.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.heic', '.heif',
+    '.mp4', '.mov', '.webm', '.m4v'
+]);
 
-// Upload Endpoint
-app.post('/api/upload', upload.single('file'), (req, res) => {
-    if (!req.file) {
-        return res.status(400).json({ success: false, message: 'No file uploaded' });
+const upload = multer({
+    storage: storage,
+    limits: { fileSize: (parseInt(process.env.UPLOAD_MAX_MB) || 200) * 1024 * 1024 },
+    fileFilter: (req, file, cb) => {
+        const ext = path.extname(file.originalname || '').toLowerCase();
+        const mime = String(file.mimetype || '');
+        const mimeOk = mime.startsWith('image/') || mime.startsWith('video/') || mime === 'application/octet-stream';
+        if (UPLOAD_ALLOWED_EXTENSIONS.has(ext) && mimeOk && mime !== 'image/svg+xml') {
+            return cb(null, true);
+        }
+        const err = new Error('仅支持上传图片或视频文件');
+        err.code = 'UNSUPPORTED_FILE_TYPE';
+        cb(err);
     }
-    const fileUrl = '/uploads/' + req.file.filename;
-    res.json({ success: true, url: fileUrl });
+});
+
+// Upload Endpoint（需登录，防止匿名上传任意文件）
+app.post('/api/upload', authRequired, (req, res) => {
+    upload.single('file')(req, res, (err) => {
+        if (err) {
+            const message = err.code === 'LIMIT_FILE_SIZE' ? '文件过大' : (err.code === 'UNSUPPORTED_FILE_TYPE' ? err.message : '上传失败');
+            return res.status(400).json({ success: false, message });
+        }
+        if (!req.file) {
+            return res.status(400).json({ success: false, message: 'No file uploaded' });
+        }
+        const fileUrl = '/uploads/' + req.file.filename;
+        res.json({ success: true, url: fileUrl });
+    });
 });
 
 // Storage init happens in bootstrap before server starts
 
-// Ensure DSL admin and standard admin exist (Patch)
-async function ensureAdminUsers() {
-    let users = await readUsersDB();
-    let modified = false;
-
-    const superAdminIndex = users.findIndex(u => u.phone === SUPER_ADMIN_PHONE);
-    if (superAdminIndex === -1) {
-        users.push({
-            id: randomUUID(),
-            phone: SUPER_ADMIN_PHONE,
-            password: 'admin',
-            passwordHash: bcrypt.hashSync('admin', 10),
-            name: SUPER_ADMIN_PHONE,
-            role: 'admin',
-            avatar: '',
-            createTime: new Date().toISOString()
-        });
-        modified = true;
-    } else if (users[superAdminIndex].role !== 'admin') {
-        users[superAdminIndex].role = 'admin';
-        modified = true;
+// 启动检查：管理员账号不再由代码创建/重置，root 需在服务器上执行 npm run init:root 创建
+async function checkAdminAccounts() {
+    const users = await readUsersDB();
+    if (!users.some(u => u.role === 'root')) {
+        logger.warn('No root account found. Run "npm run init:root" on the server to create one.');
     }
-
-    // Check DSLadmin
-    if (!users.find(u => u.phone === 'DSLadmin')) {
-        users.push({
-            id: 'dsl_admin_id',
-            phone: 'DSLadmin',
-            password: 'dkjjfwy2026DSL', // legacy plain text (kept for compatibility)
-            passwordHash: bcrypt.hashSync('dkjjfwy2026DSL', 10),
-            name: 'DSL管理员',
-            role: 'dsl_admin',
-            avatar: '',
-            createTime: new Date().toISOString()
-        });
-        modified = true;
+    const plaintextCount = users.filter(u => u.password).length;
+    if (plaintextCount > 0) {
+        logger.warn(`${plaintextCount} account(s) still store plaintext passwords. Run "npm run migrate:rbac" to clean up.`);
     }
+}
 
-    // Check study_admin (研学管理员)
-    const studyAdminIndex = users.findIndex(u => u.phone === 'studyadmin');
-    if (studyAdminIndex === -1) {
-        users.push({
-            id: 'study_admin_id',
-            phone: 'studyadmin',
-            password: 'dkyxAdmin',
-            passwordHash: bcrypt.hashSync('dkyxAdmin', 10),
-            name: '研学管理员',
-            role: 'study_admin',
-            avatar: '',
-            createTime: new Date().toISOString()
-        });
-        modified = true;
-    } else {
-        // 确保密码已更新为最新
-        const sa = users[studyAdminIndex];
-        if (!sa.passwordHash || !bcrypt.compareSync('dkyxAdmin', sa.passwordHash)) {
-            sa.password = 'dkyxAdmin';
-            sa.passwordHash = bcrypt.hashSync('dkyxAdmin', 10);
-            sa.role = 'study_admin';
-            modified = true;
-        }
-    }
-
-    // Ensure existing admins have passwordHash
-    users = users.map(user => {
-        if (user.role && !user.passwordHash && user.password) {
-            modified = true;
-            return { ...user, passwordHash: bcrypt.hashSync(user.password, 10) };
-        }
-        return user;
-    });
-
-    if (modified) {
-        await writeUsersDB(users);
-        console.log('Admin users patched/ensured.');
-    }
+function isBackendAccount(user) {
+    return getRoleLevel(user) > 0;
 }
 
 async function ensureDefaultCases() {
@@ -498,35 +446,50 @@ async function writeDB(data) {
 
 async function handleLogin(req, res) {
     try {
-        const { phone, username, password } = req.body || {};
+        const { phone, username, password, captchaId, captchaCode } = req.body || {};
         const loginId = (phone || username || '').trim();
         if (!loginId || !password) {
             return res.status(400).json({ success: false, message: '账号或密码不能为空' });
         }
+        // 失败次数过多时暂时锁定（按账号 + 按IP），防止暴力破解
+        const gate = checkLoginAllowed(req.ip, loginId);
+        if (!gate.ok) {
+            return res.status(429).json({ success: false, message: `登录失败次数过多，请 ${gate.retryAfterMinutes} 分钟后再试` });
+        }
+        // 图形验证码在校验密码之前消费，脚本无法批量尝试密码
+        const captchaResult = verifyCaptcha(captchaId, captchaCode);
+        if (!captchaResult.ok) {
+            return res.status(400).json({ success: false, code: 'CAPTCHA_INVALID', message: captchaResult.message });
+        }
+
         const users = await readUsersDB();
         const user = users.find(u => u.phone === loginId || u.username === loginId);
         const isValid = await verifyUserPassword(user, password);
         if (!user || !isValid) {
+            recordLoginFailure(req.ip, loginId);
+            if (user && isBackendAccount(user)) {
+                audit(req, 'auth.login_failed', { actor: user, targetType: 'user', targetId: user.id });
+            }
             return res.status(401).json({ success: false, message: '账号或密码错误' });
         }
-
-        // Upgrade legacy users to hashed password
-        if (!user.passwordHash) {
-            user.passwordHash = await bcrypt.hash(password, 10);
-            user.password = user.password || '';
-            await writeUsersDB(users);
-        }
+        clearLoginFailures(loginId);
 
         const tokens = generateTokens(user);
-        const updatedUsers = users.map(u => {
-            if (u.id === user.id) {
-                return { ...u, refreshToken: tokens.refreshToken, refreshTokenExpiresAt: tokens.refreshTokenExpiresAt };
-            }
-            return u;
-        });
-        await writeUsersDB(updatedUsers);
+        const next = { ...user, refreshToken: tokens.refreshToken, refreshTokenExpiresAt: tokens.refreshTokenExpiresAt };
+        // 旧账号登录成功后补齐哈希，并清掉明文密码
+        if (!next.passwordHash) next.passwordHash = bcrypt.hashSync(password, 10);
+        next.password = '';
+        // 密码规则升级前设置的弱密码：本次放行，但要求先设置新密码（与管理员重置后的强制改密同一流程）
+        if (!next.mustChangePassword && validatePassword(password, { level: getRoleLevel(user), accounts: [user.phone, user.username] })) {
+            next.mustChangePassword = true;
+            next.mustChangePasswordReason = 'weak_password';
+        }
+        await writeUsersDB(users.map(u => (u.id === user.id ? next : u)));
 
-        res.json({ success: true, user: sanitizeUser(user), ...tokens });
+        if (isBackendAccount(user)) {
+            audit(req, 'auth.login', { actor: user, targetType: 'user', targetId: user.id });
+        }
+        res.json({ success: true, user: sanitizeUser(next), ...tokens });
     } catch (err) {
         console.error('[login] failed:', err);
         res.status(500).json({ success: false, message: '登录服务异常', detail: err?.message || 'unknown' });
@@ -635,66 +598,21 @@ app.post('/api/sso/verify', async (req, res) => {
     }
 });
 
-// Register Endpoint (legacy)
-app.post('/api/register', async (req, res) => {
-    const { phone, password, name } = req.body || {};
-    const users = await readUsersDB();
-    if (!phone || !password) {
-        return res.status(400).json({ success: false, message: '手机号或密码不能为空' });
-    }
-    if (users.find(u => u.phone === phone)) {
-        return res.status(400).json({ success: false, message: '用户已存在' });
-    }
-
-    const newUser = {
-        id: randomUUID(),
-        phone,
-        password: '', // do not keep plain text
-        passwordHash: await bcrypt.hash(password, 10),
-        name: name || `User${phone.slice(-4)}`,
-        role: 'user',
-        avatar: '',
-        createTime: new Date().toISOString()
-    };
-
-    users.push(newUser);
-    if (await writeUsersDB(users)) {
-        const tokens = generateTokens(newUser);
-        const updatedUsers = users.map(u => {
-            if (u.id === newUser.id) {
-                return { ...u, refreshToken: tokens.refreshToken, refreshTokenExpiresAt: tokens.refreshTokenExpiresAt };
-            }
-            return u;
-        });
-        await writeUsersDB(updatedUsers);
-        res.json({ success: true, user: sanitizeUser(newUser), ...tokens });
-    } else {
-        res.status(500).json({ success: false, message: 'Failed to create user' });
-    }
+// Register Endpoint (legacy)：无图形验证码，可被脚本批量注册，已停用，统一走 /api/auth/register
+app.post('/api/register', (req, res) => {
+    res.status(410).json({ success: false, message: '该注册接口已停用，请升级到最新版本后重试' });
 });
 
-// 获取图形验证码
-// 微信小程序 image 组件不支持 SVG，需带 format=png 请求
+// 获取图形验证码（登录、注册、发送短信前使用）
+// 默认返回 PNG：字形为随机笔画且已栅格化，脚本无法直接从响应里读出验证码
 app.get('/api/auth/captcha', rateLimit({ windowMs: 60 * 1000, maxRequests: 30 }), asyncHandler(async (req, res) => {
     const { captchaId, svg, expiresIn } = createCaptcha();
-
-    if (String(req.query.format || '').toLowerCase() === 'png') {
-        const png = await svgToPng(svg);
-        if (png) {
-            return res.json({
-                success: true,
-                captchaId,
-                expiresIn,
-                image: `data:image/png;base64,${png.toString('base64')}`
-            });
-        }
-    }
-
+    res.set('Cache-Control', 'no-store');
     res.json({
         success: true,
         captchaId,
         expiresIn,
-        image: `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`
+        image: await renderCaptchaImage(svg)
     });
 }));
 
@@ -756,8 +674,9 @@ app.post('/api/auth/register', sanitizeBody, rateLimit({ windowMs: 15 * 60 * 100
     if (!/^1[3-9]\d{9}$/.test(phone)) {
         return res.status(400).json({ success: false, message: '手机号格式不正确' });
     }
-    if (String(password).length < 6) {
-        return res.status(400).json({ success: false, message: '密码长度不能少于6位' });
+    const weakReason = validatePassword(password, { accounts: [phone, username] });
+    if (weakReason) {
+        return res.status(400).json({ success: false, message: weakReason });
     }
 
     // 短信验证码校验（SMS_REQUIRE_ON_REGISTER=1 时启用）
@@ -814,8 +733,8 @@ app.get('/api/auth/me', authRequired, (req, res) => {
 // 修改密码（用户自助修改 / 管理员重置后强制设置新密码）
 app.post('/api/auth/change-password', authRequired, sanitizeBody, asyncHandler(async (req, res) => {
     const { oldPassword, newPassword } = req.body || {};
-    if (!newPassword || String(newPassword).length < 6) {
-        return res.status(400).json({ success: false, message: '新密码长度不能少于6位' });
+    if (!newPassword) {
+        return res.status(400).json({ success: false, message: '请输入新密码' });
     }
     const users = await readUsersDB();
     const idx = users.findIndex(u => u.id === req.user.id);
@@ -824,6 +743,12 @@ app.post('/api/auth/change-password', authRequired, sanitizeBody, asyncHandler(a
     }
     const user = users[idx];
     const mustChange = user.mustChangePassword === true;
+
+    // 统一密码规则；后台账号、root 的最小长度更高（见 passwordPolicy.js）
+    const weakReason = validatePassword(newPassword, { level: getRoleLevel(user), accounts: [user.phone, user.username] });
+    if (weakReason) {
+        return res.status(400).json({ success: false, message: weakReason });
+    }
 
     // 常规改密需校验原密码；管理员重置后的强制改密（mustChangePassword）凭登录态即可
     if (!mustChange) {
@@ -845,9 +770,13 @@ app.post('/api/auth/change-password', authRequired, sanitizeBody, asyncHandler(a
         mustChangePassword: false,
         passwordChangedAt: new Date().toISOString()
     };
+    delete users[idx].mustChangePasswordReason;
     await writeUsersDB(users);
 
     logger.info('User changed password', { userId: user.id, forced: mustChange });
+    if (isBackendAccount(user)) {
+        audit(req, 'auth.change_password', { targetType: 'user', targetId: user.id, detail: { forced: mustChange } });
+    }
     res.json({ success: true, message: '密码修改成功' });
 }));
 
@@ -1179,66 +1108,58 @@ app.get('/api/auth/wechat-oauth/callback', async (req, res) => {
     }
 });
 
-// Update User Profile
+// Update User Profile（本人修改资料；管理员只能修改权限级别低于自己的账号）
 app.post('/api/user/update', authRequired, async (req, res) => {
     const { id, name, avatar, phone } = req.body || {};
-    if (req.user.role !== 'admin' && req.user.id !== id) {
-        return res.status(403).json({ success: false, message: '无权限修改该用户' });
-    }
     let users = await readUsersDB();
     const index = users.findIndex(u => u.id === id);
+    if (index === -1) {
+        return res.status(404).json({ success: false, message: 'User not found' });
+    }
 
-    if (index !== -1) {
-        users[index] = { ...users[index], name, avatar, phone }; // Keep role and password intact for now
-        if (await writeUsersDB(users)) {
-            const { password, ...userInfo } = users[index];
-            res.json({ success: true, user: userInfo });
-        } else {
-            res.status(500).json({ success: false, message: 'Failed to update user' });
+    const isSelf = req.user.id === id;
+    if (!isSelf && !(hasPermission(req.user, 'user:manage') && canManageUser(req.user, users[index]))) {
+        return res.status(403).json({ success: false, message: '无权限修改该用户' });
+    }
+
+    const updates = {};
+    if (name !== undefined) updates.name = name;
+    if (avatar !== undefined) updates.avatar = avatar;
+    if (phone !== undefined) {
+        const nextPhone = String(phone || '').trim();
+        if (nextPhone && users.some(u => u.id !== id && u.phone === nextPhone)) {
+            return res.status(400).json({ success: false, message: '该手机号已被其他账号使用' });
         }
+        updates.phone = nextPhone;
+    }
+
+    users[index] = { ...users[index], ...updates }; // 角色与密码不在此接口修改
+    if (await writeUsersDB(users)) {
+        if (!isSelf) {
+            audit(req, 'user.update', { targetType: 'user', targetId: id, detail: { fields: Object.keys(updates) } });
+        }
+        res.json({ success: true, user: sanitizeUser(users[index]) });
     } else {
-        res.status(404).json({ success: false, message: 'User not found' });
+        res.status(500).json({ success: false, message: 'Failed to update user' });
     }
 });
 
-// Get Users (Admin only)
-app.get('/api/users', authRequired, roleRequired(['admin', 'dsl_admin']), async (req, res) => {
+// Get Users (legacy，小程序管理页使用)
+app.get('/api/users', authRequired, permissionRequired('user:read'), async (req, res) => {
     const users = await readUsersDB();
     const safeUsers = users.map(u => sanitizeUser(u));
     res.json(safeUsers);
 });
 
-// Update User Role
-app.post('/api/user/role', authRequired, roleRequired(['admin']), async (req, res) => {
-    const { id, role } = req.body || {};
-    let users = await readUsersDB();
-    const index = users.findIndex(u => u.id === id);
-
-    if (index !== -1) {
-        const requester = req.user;
-        const target = users[index];
-        const allowedRoles = ['user', 'admin', 'dsl_admin', 'study_admin'];
-
-        if (requester.phone !== SUPER_ADMIN_PHONE) {
-            return res.status(403).json({ success: false, message: '仅超级管理员可调整权限' });
-        }
-        if (target.phone === SUPER_ADMIN_PHONE) {
-            return res.status(400).json({ success: false, message: '超级管理员权限不可修改' });
-        }
-        if (!allowedRoles.includes(role)) {
-            return res.status(400).json({ success: false, message: '非法角色' });
-        }
-
-        users[index].role = role;
-        if (await writeUsersDB(users)) {
-            res.json({ success: true });
-        } else {
-            res.status(500).json({ success: false, message: 'Failed to update user role' });
-        }
-    } else {
-        res.status(404).json({ success: false, message: 'User not found' });
+// Update User Role (legacy，规则与 /api/admin/users/:id/role 一致)
+app.post('/api/user/role', authRequired, permissionRequired('role:assign'), asyncHandler(async (req, res) => {
+    const { id, role, serviceScopes } = req.body || {};
+    const result = await changeUserRole(req.user, id, role, serviceScopes);
+    if (result.status === 200) {
+        audit(req, 'user.role', { targetType: 'user', targetId: id, detail: { before: result.before, after: result.after } });
     }
-});
+    res.status(result.status).json(result.body);
+}));
 
 // Study Showcase (merged into services config for ID 9)
 app.get('/api/study/showcase', async (req, res) => {
@@ -1247,7 +1168,10 @@ app.get('/api/study/showcase', async (req, res) => {
     res.json({ success: true, data });
 });
 
-app.post('/api/study/showcase', authRequired, roleRequired(['admin', 'dsl_admin', 'study_admin']), async (req, res) => {
+app.post('/api/study/showcase', authRequired, permissionRequired('service:config'), async (req, res) => {
+    if (!canAccessService(req.user, '9')) {
+        return res.status(403).json({ success: false, message: '无权修改研学服务配置' });
+    }
     const { items } = req.body || {};
     if (!Array.isArray(items)) {
         return res.status(400).json({ success: false, message: 'items must be an array' });
@@ -1266,6 +1190,7 @@ app.post('/api/study/showcase', authRequired, roleRequired(['admin', 'dsl_admin'
         .filter(it => it.title || it.desc || it.image);
 
     if (await writeServicesConfig(config)) {
+        audit(req, 'service.config', { targetType: 'service', targetId: '9', detail: { field: 'studyShowcase', count: config['9'].studyShowcase.length } });
         res.json({ success: true });
     } else {
         res.status(500).json({ success: false, message: 'Failed to save showcase' });
@@ -1278,32 +1203,45 @@ app.get('/api/services/config', async (req, res) => {
     res.json({ success: true, data: config });
 });
 
-app.post('/api/services/config', authRequired, roleRequired(['admin', 'dsl_admin', 'study_admin']), async (req, res) => {
+/**
+ * 保存服务配置：不限范围的管理员整体覆盖；业务管理员只合并其负责的服务，其余字段忽略
+ * 返回实际变更的 key 列表；null 表示无权修改任何内容
+ */
+async function saveServicesConfigWithScope(user, incoming, { replace }) {
+    const scopes = getServiceScopes(user);
+    if (scopes === null) {
+        if (replace) {
+            await writeServicesConfig(incoming);
+            return Object.keys(incoming);
+        }
+        const existing = await readServicesConfig();
+        Object.assign(existing, incoming);
+        await writeServicesConfig(existing);
+        return Object.keys(incoming);
+    }
+    const keys = Object.keys(incoming).filter(key => scopes.includes(key) && incoming[key] && typeof incoming[key] === 'object');
+    if (!keys.length) return null;
+    const existing = await readServicesConfig();
+    for (const key of keys) {
+        existing[key] = { ...existing[key], ...incoming[key] };
+    }
+    await writeServicesConfig(existing);
+    return keys;
+}
+
+app.post('/api/services/config', authRequired, permissionRequired('service:config'), asyncHandler(async (req, res) => {
     const { config } = req.body;
     if (!config || typeof config !== 'object') {
         return res.status(400).json({ success: false, message: 'Invalid config' });
     }
 
-    const role = req.user?.role;
-    if (role === 'study_admin') {
-        const existing = await readServicesConfig();
-        const allowed = config['9'];
-        if (!allowed) {
-            return res.status(403).json({ success: false, message: '研学管理员仅可修改研学(ID:9)配置' });
-        }
-        existing['9'] = { ...existing['9'], ...allowed };
-        if (await writeServicesConfig(existing)) {
-            return res.json({ success: true });
-        }
-        return res.status(500).json({ success: false, message: 'Failed to save services config' });
+    const changed = await saveServicesConfigWithScope(req.user, config, { replace: true });
+    if (!changed) {
+        return res.status(403).json({ success: false, message: '只能修改自己负责的服务配置' });
     }
-
-    if (await writeServicesConfig(config)) {
-        res.json({ success: true });
-    } else {
-        res.status(500).json({ success: false, message: 'Failed to save services config' });
-    }
-});
+    audit(req, 'service.config', { targetType: 'service', targetId: changed.join(','), detail: { keys: changed } });
+    res.json({ success: true });
+}));
 
 // ─── System Settings API ─────────────────────────────────────────────
 
@@ -1321,7 +1259,7 @@ app.get('/api/system-settings/login', async (req, res) => {
 });
 
 // 管理端：获取系统设置
-app.get('/api/admin/system-settings', authRequired, roleRequired(['admin']), async (req, res) => {
+app.get('/api/admin/system-settings', authRequired, permissionRequired('system:settings'), async (req, res) => {
     const config = await readServicesConfig();
     const system = config._system || {};
     res.json({
@@ -1334,7 +1272,7 @@ app.get('/api/admin/system-settings', authRequired, roleRequired(['admin']), asy
 });
 
 // 管理端：更新系统设置
-app.post('/api/admin/system-settings', authRequired, roleRequired(['admin']), async (req, res) => {
+app.post('/api/admin/system-settings', authRequired, permissionRequired('system:settings'), async (req, res) => {
     const { enableWechatLogin, enableSsoLogin } = req.body;
     const config = await readServicesConfig();
 
@@ -1350,6 +1288,7 @@ app.post('/api/admin/system-settings', authRequired, roleRequired(['admin']), as
     }
 
     if (await writeServicesConfig(config)) {
+        audit(req, 'system.settings', { targetType: 'system', detail: { enableWechatLogin, enableSsoLogin } });
         res.json({ success: true, message: '系统设置更新成功' });
     } else {
         res.status(500).json({ success: false, message: '保存系统设置失败' });
@@ -1395,13 +1334,13 @@ app.get('/api/agreements/:type', async (req, res) => {
 });
 
 // 管理端：获取全部协议（含占位内容）
-app.get('/api/admin/agreements', authRequired, roleRequired(['admin']), async (req, res) => {
+app.get('/api/admin/agreements', authRequired, permissionRequired('agreement:edit'), async (req, res) => {
     const agreements = await readAgreements();
     res.json({ success: true, data: agreements });
 });
 
 // 管理端：提交/更新协议正文（预留的“提交预埋”接口）
-app.post('/api/admin/agreements', authRequired, roleRequired(['admin']), sanitizeBody, async (req, res) => {
+app.post('/api/admin/agreements', authRequired, permissionRequired('agreement:edit'), sanitizeBody, async (req, res) => {
     const { type, title, content, version } = req.body || {};
     if (!AGREEMENT_TYPES[type]) {
         return res.status(400).json({ success: false, message: '协议类型不正确' });
@@ -1421,6 +1360,7 @@ app.post('/api/admin/agreements', authRequired, roleRequired(['admin']), sanitiz
 
     if (await writeServicesConfig(config)) {
         logger.info('Agreement updated', { type, adminId: req.user.id });
+        audit(req, 'agreement.edit', { targetType: 'agreement', targetId: type, detail: { version: config._system.agreements[type].version } });
         res.json({ success: true, message: '协议内容已保存' });
     } else {
         res.status(500).json({ success: false, message: '保存协议内容失败' });
@@ -1428,22 +1368,17 @@ app.post('/api/admin/agreements', authRequired, roleRequired(['admin']), sanitiz
 });
 
 // ─── Dashboard Stats API ─────────────────────────────────────────────
-app.get('/api/admin/stats', authRequired, roleRequired(['admin', 'dsl_admin', 'study_admin']), async (req, res) => {
+app.get('/api/admin/stats', authRequired, permissionRequired('dashboard:view'), async (req, res) => {
     try {
-        const role = req.user?.role;
         const [allApps, allUsers, allCases] = await Promise.all([
             readDB(),
             readUsersDB(),
             readCasesDB()
         ]);
 
-        // Applications visible to this role
-        let apps = allApps;
-        if (role === 'dsl_admin') {
-            apps = apps.filter(item => item.serviceId === '13');
-        } else if (role === 'study_admin') {
-            apps = apps.filter(item => item.serviceId === '9');
-        }
+        // 按数据范围过滤可见的申请；用户统计仅对有用户查看权限的账号返回
+        const apps = filterByServiceScope(allApps, req.user);
+        const canSeeUsers = hasPermission(req.user, 'user:read');
 
         // Overview counts
         const overview = {
@@ -1451,9 +1386,9 @@ app.get('/api/admin/stats', authRequired, roleRequired(['admin', 'dsl_admin', 's
             pendingOrders: apps.filter(a => !a.status || a.status === '待处理').length,
             processingOrders: apps.filter(a => a.status === '处理中').length,
             completedOrders: apps.filter(a => a.status === '已完成').length,
-            totalUsers: allUsers.length,
+            totalUsers: canSeeUsers ? allUsers.length : 0,
             totalCases: allCases.length,
-            totalCompetition: allApps.filter(a => a.serviceId === '13').length
+            totalCompetition: apps.filter(a => a.serviceId === '13').length
         };
 
         // Order trend – last 14 days
@@ -1471,7 +1406,7 @@ app.get('/api/admin/stats', authRequired, roleRequired(['admin', 'dsl_admin', 's
         }
 
         // Competition by role
-        const compApps = allApps.filter(a => a.serviceId === '13');
+        const compApps = apps.filter(a => a.serviceId === '13');
         const competitionByRole = {
             athlete: compApps.filter(a => a.competitionRole === 'athlete').length,
             coach: compApps.filter(a => a.competitionRole === 'coach').length,
@@ -1481,7 +1416,7 @@ app.get('/api/admin/stats', authRequired, roleRequired(['admin', 'dsl_admin', 's
 
         // User growth – group by month
         const monthMap = {};
-        allUsers.forEach(u => {
+        (canSeeUsers ? allUsers : []).forEach(u => {
             if (!u.createTime) return;
             const m = u.createTime.slice(0, 7); // "YYYY-MM"
             monthMap[m] = (monthMap[m] || 0) + 1;
@@ -1546,14 +1481,19 @@ app.post('/api/submit', authOptional, async (req, res) => {
 });
 
 // Update Application Status
-app.post('/api/update', async (req, res) => {
+app.post('/api/update', authRequired, permissionRequired('application:manage'), async (req, res) => {
     const { id, status } = req.body;
     let db = await readDB();
     const index = db.findIndex(item => item.id == id);
 
     if (index !== -1) {
+        if (!canAccessService(req.user, db[index].serviceId)) {
+            return res.status(403).json({ success: false, message: '无权操作此申请' });
+        }
+        const prevStatus = db[index].status;
         db[index].status = status;
         if (await writeDB(db)) {
+            audit(req, 'application.update', { targetType: 'application', targetId: id, detail: { serviceId: db[index].serviceId, from: prevStatus, to: status } });
             res.json({ success: true });
         } else {
             res.status(500).json({ success: false, message: 'Failed to write to database' });
@@ -1568,17 +1508,11 @@ app.get('/api/list', authRequired, async (req, res) => {
     const { startDate, endDate } = req.query;
     let db = await readDB();
 
-    const role = req.user?.role;
-    const userId = req.user?.id;
-
-    // DSL管理员权限：仅支持查阅管理无人机赛事(ID 13)信息
-    if (role === 'dsl_admin') {
-        db = db.filter(item => item.serviceId === '13');
-    } else if (role === 'study_admin') {
-        db = db.filter(item => item.serviceId === '9');
-    } else if (userId && role !== 'admin') {
-        // Filter by User ID if provided (for regular users)
-        db = db.filter(item => item.userId === userId);
+    // 有申请查看权限的按数据范围查看，普通用户只看自己提交的
+    if (hasPermission(req.user, 'application:read')) {
+        db = filterByServiceScope(db, req.user);
+    } else {
+        db = db.filter(item => item.userId === req.user.id);
     }
 
     if (startDate || endDate) {
@@ -1597,17 +1531,13 @@ app.get('/api/list', authRequired, async (req, res) => {
 });
 
 // Export to Excel
-app.get('/api/export', authRequired, roleRequired(['admin', 'dsl_admin', 'study_admin']), async (req, res) => {
-    const { startDate, endDate, ids } = req.query;
-    let db = await readDB();
-    const role = req.user?.role;
-
-    // DSL管理员权限过滤
-    if (role === 'dsl_admin') {
-        db = db.filter(item => item.serviceId === '13');
-    } else if (role === 'study_admin') {
-        db = db.filter(item => item.serviceId === '9');
-    }
+app.get('/api/export', authRequired, permissionRequired('application:export'), async (req, res) => {
+    const { startDate, endDate, ids, serviceId, status, competitionRole } = req.query;
+    // 按数据范围过滤
+    let db = filterByServiceScope(await readDB(), req.user);
+    if (serviceId) db = db.filter(item => String(item.serviceId) === String(serviceId));
+    if (status) db = db.filter(item => (item.status || '待处理') === status);
+    if (competitionRole) db = db.filter(item => item.competitionRole === competitionRole);
 
     // 如果指定了IDS，则只导出选中的项
     if (ids) {
@@ -1677,6 +1607,7 @@ app.get('/api/export', authRequired, roleRequired(['admin', 'dsl_admin', 'study_
 
     const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
 
+    audit(req, 'application.export', { targetType: 'application', detail: { count: db.length, startDate, endDate, serviceId, byIds: !!ids } });
     res.setHeader('Content-Disposition', `attachment; filename="export_${Date.now()}.xlsx"`);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.send(buffer);
@@ -1813,12 +1744,13 @@ app.get('/api/cases', async (req, res) => {
 });
 
 // Create Case
-app.post('/api/cases/create', async (req, res) => {
+app.post('/api/cases/create', authRequired, permissionRequired('case:manage'), async (req, res) => {
     const newCase = req.body;
     newCase.id = Date.now(); // Simple ID generation
     let cases = await readCasesDB();
     cases.unshift(newCase); // Add to top
     if (await writeCasesDB(cases)) {
+        audit(req, 'case.change', { targetType: 'case', targetId: newCase.id, detail: { op: 'create', title: newCase.title } });
         res.json({ success: true, id: newCase.id });
     } else {
         res.status(500).json({ success: false, message: 'Failed to create case' });
@@ -1826,7 +1758,7 @@ app.post('/api/cases/create', async (req, res) => {
 });
 
 // Update Case
-app.post('/api/cases/update', async (req, res) => {
+app.post('/api/cases/update', authRequired, permissionRequired('case:manage'), async (req, res) => {
     const updatedCase = req.body;
     let cases = await readCasesDB();
     const index = cases.findIndex(c => c.id == updatedCase.id);
@@ -1834,6 +1766,7 @@ app.post('/api/cases/update', async (req, res) => {
     if (index !== -1) {
         cases[index] = { ...cases[index], ...updatedCase };
         if (await writeCasesDB(cases)) {
+            audit(req, 'case.change', { targetType: 'case', targetId: updatedCase.id, detail: { op: 'update' } });
             res.json({ success: true });
         } else {
             res.status(500).json({ success: false, message: 'Failed to write to database' });
@@ -1846,14 +1779,15 @@ app.post('/api/cases/update', async (req, res) => {
 });
 
 // Delete Case
-app.post('/api/cases/delete', async (req, res) => {
+app.post('/api/cases/delete', authRequired, permissionRequired('case:manage'), async (req, res) => {
     const { id } = req.body;
     let cases = await readCasesDB();
     const index = cases.findIndex(c => c.id == id);
 
     if (index !== -1) {
-        cases.splice(index, 1);
+        const removed = cases.splice(index, 1)[0];
         if (await writeCasesDB(cases)) {
+            audit(req, 'case.change', { targetType: 'case', targetId: id, detail: { op: 'delete', title: removed?.title } });
             res.json({ success: true });
         } else {
             res.status(500).json({ success: false, message: 'Failed to write to database' });
@@ -1871,7 +1805,7 @@ app.get('/api/case-categories', async (req, res) => {
 });
 
 // 新增分类
-app.post('/api/case-categories/create', async (req, res) => {
+app.post('/api/case-categories/create', authRequired, permissionRequired('case:manage'), async (req, res) => {
     const { name, service } = req.body || {};
     if (!name || !String(name).trim()) {
         return res.status(400).json({ success: false, message: '分类名称不能为空' });
@@ -1886,6 +1820,7 @@ app.post('/api/case-categories/create', async (req, res) => {
     };
     categories.push(newCat);
     if (await writeCaseCategoriesDB(categories)) {
+        audit(req, 'case.change', { targetType: 'case_category', targetId: newCat.id, detail: { op: 'create', name: newCat.name } });
         res.json({ success: true, data: newCat });
     } else {
         res.status(500).json({ success: false, message: '保存失败' });
@@ -1893,7 +1828,7 @@ app.post('/api/case-categories/create', async (req, res) => {
 });
 
 // 更新分类
-app.post('/api/case-categories/update', async (req, res) => {
+app.post('/api/case-categories/update', authRequired, permissionRequired('case:manage'), async (req, res) => {
     const { id, name, service } = req.body || {};
     if (id == null) {
         return res.status(400).json({ success: false, message: '缺少分类 id' });
@@ -1906,6 +1841,7 @@ app.post('/api/case-categories/update', async (req, res) => {
     if (name !== undefined) categories[index].name = String(name).trim();
     if (service !== undefined) categories[index].service = String(service).trim();
     if (await writeCaseCategoriesDB(categories)) {
+        audit(req, 'case.change', { targetType: 'case_category', targetId: id, detail: { op: 'update' } });
         res.json({ success: true, data: categories[index] });
     } else {
         res.status(500).json({ success: false, message: '保存失败' });
@@ -1913,7 +1849,7 @@ app.post('/api/case-categories/update', async (req, res) => {
 });
 
 // 删除分类（若有案例引用该分类则拒绝）
-app.post('/api/case-categories/delete', async (req, res) => {
+app.post('/api/case-categories/delete', authRequired, permissionRequired('case:manage'), async (req, res) => {
     const { id } = req.body || {};
     if (id == null) {
         return res.status(400).json({ success: false, message: '缺少分类 id' });
@@ -1930,6 +1866,7 @@ app.post('/api/case-categories/delete', async (req, res) => {
     }
     categories.splice(index, 1);
     if (await writeCaseCategoriesDB(categories)) {
+        audit(req, 'case.change', { targetType: 'case_category', targetId: id, detail: { op: 'delete' } });
         res.json({ success: true });
     } else {
         res.status(500).json({ success: false, message: '保存失败' });
@@ -1972,7 +1909,7 @@ async function bootstrap() {
     // 初始化存储
     await initStorage();
     await ensureDefaultCases();
-    await ensureAdminUsers();
+    await checkAdminAccounts();
 
     // 启动医疗配送超时检查任务
     startTimeoutChecker();

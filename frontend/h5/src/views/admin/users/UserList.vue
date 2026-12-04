@@ -10,10 +10,24 @@
           @search="fetchUsers"
           @clear="fetchUsers"
         />
+        <div class="role-filter">
+          <van-dropdown-menu>
+            <van-dropdown-item v-model="roleFilter" :options="roleFilterOptions" @change="fetchUsers" />
+          </van-dropdown-menu>
+        </div>
       </template>
       <template #actions>
         <van-button type="primary" size="small" icon="search" @click="fetchUsers">查询</van-button>
         <van-button type="default" size="small" icon="replay" @click="onReset">重置</van-button>
+        <van-button
+          v-if="canAssign && assignableBackendRoles.length"
+          type="success"
+          size="small"
+          icon="plus"
+          @click="openCreate"
+        >
+          新建后台账号
+        </van-button>
       </template>
     </DataToolbar>
 
@@ -26,28 +40,35 @@
             <div class="user-name">{{ u.name || '-' }}</div>
             <div class="user-meta">手机号：{{ u.phone || '-' }}</div>
             <div class="user-meta">用户名：{{ u.username || '-' }}</div>
+            <div v-if="scopeText(u)" class="user-meta">负责服务：{{ scopeText(u) }}</div>
+            <div v-if="u.roleLevel > 0" class="user-meta">
+              权限：{{ u.roleLevel >= 100 ? '全部' : `${(u.permissions || []).length} 项` }}（{{ u.permissionsCustomized ? '已自定义' : '角色默认' }}）
+            </div>
           </div>
         </template>
         <template #value>
           <div class="user-actions">
-            <van-tag
-              :type="u.role === 'admin' ? 'success' : (u.role === 'dsl_admin' ? 'primary' : 'default')"
-              size="medium"
-            >
-              {{ roleLabel(u.role) }}
-            </van-tag>
-            <div class="action-buttons">
+            <div class="user-tags">
+              <van-tag v-if="u.mustChangePassword && u.roleLevel > 0" type="warning" plain size="medium">
+                {{ u.passwordLockedReason === 'default_password' ? '默认密码已停用' : '待改密' }}
+              </van-tag>
+              <van-tag v-if="u.permissionsCustomized" type="primary" plain size="medium">自定义权限</van-tag>
+              <van-tag :type="roleTagType(u)" size="medium">
+                {{ u.roleLabel || u.role || '-' }}
+              </van-tag>
+            </div>
+            <div v-if="u.manageable" class="action-buttons">
               <van-button
-                v-if="isSuperAdmin && u.role !== 'dsl_admin' && u.phone !== SUPER_ADMIN_PHONE"
+                v-if="canAssign"
                 size="mini"
                 type="primary"
                 plain
-                @click="toggleUserRole(u)"
+                @click="openRole(u)"
               >
-                切换权限
+                角色与权限
               </van-button>
               <van-button
-                v-if="canRecover(u)"
+                v-if="canManageUsers"
                 size="mini"
                 type="default"
                 plain
@@ -56,7 +77,7 @@
                 编辑信息
               </van-button>
               <van-button
-                v-if="canRecover(u)"
+                v-if="canManageUsers"
                 size="mini"
                 type="warning"
                 plain
@@ -65,7 +86,7 @@
                 重置密码
               </van-button>
               <van-button
-                v-if="canRecover(u)"
+                v-if="canManageUsers"
                 size="mini"
                 type="danger"
                 plain
@@ -112,8 +133,113 @@
       </div>
     </van-popup>
 
-    <!-- 重置结果弹窗：明文密码仅展示一次 -->
-    <van-dialog v-model:show="resultVisible" title="密码已重置" confirm-button-text="我已记录">
+    <!-- 调整角色 / 新建后台账号 -->
+    <van-popup v-model:show="roleVisible" position="bottom" :style="{ height: '85%' }" round>
+      <div class="edit-popup">
+        <div class="edit-header">
+          <h3>{{ roleMode === 'create' ? '新建后台账号' : '调整角色与权限' }}</h3>
+          <div v-if="roleMode === 'edit' && roleTarget" class="edit-sub">
+            {{ roleTarget.name || '-' }}（{{ roleTarget.username || roleTarget.phone || '-' }}）
+          </div>
+        </div>
+
+        <van-form @submit="submitRole">
+          <van-cell-group v-if="roleMode === 'create'" inset>
+            <van-field
+              v-model="roleForm.account"
+              label="登录账号"
+              placeholder="手机号或用户名，4-32位"
+              :rules="[{ required: true, message: '请填写登录账号' }]"
+            />
+            <van-field v-model="roleForm.name" label="名称" placeholder="使用人姓名或岗位，可留空" />
+          </van-cell-group>
+
+          <van-cell-group inset title="角色" class="role-group">
+            <van-radio-group v-model="roleForm.role">
+              <van-cell
+                v-for="r in roleOptions"
+                :key="r.role"
+                clickable
+                :title="r.label"
+                :label="roleDesc(r)"
+                @click="roleForm.role = r.role"
+              >
+                <template #right-icon>
+                  <van-radio :name="r.role" />
+                </template>
+              </van-cell>
+            </van-radio-group>
+          </van-cell-group>
+
+          <van-cell-group v-if="selectedRoleDef?.needsScopes" inset title="负责的服务（数据范围）" class="role-group">
+            <van-checkbox-group v-model="roleForm.serviceScopes">
+              <van-cell
+                v-for="s in services"
+                :key="s.id"
+                clickable
+                :title="s.name"
+                @click="toggleScope(s.id)"
+              >
+                <template #right-icon>
+                  <van-checkbox :name="s.id" shape="square" @click.stop />
+                </template>
+              </van-cell>
+            </van-checkbox-group>
+          </van-cell-group>
+
+          <template v-if="selectedRoleDef?.customizable">
+            <div class="perm-header">
+              <span>功能权限（已选 {{ roleForm.permissions.length }} 项）</span>
+              <van-button size="mini" plain type="primary" @click="resetPermissions">恢复角色默认</van-button>
+            </div>
+            <van-cell-group
+              v-for="group in permissionGroups"
+              :key="group.label"
+              inset
+              :title="group.label"
+              class="role-group"
+            >
+              <van-cell
+                v-for="p in group.permissions"
+                :key="p.key"
+                :clickable="p.grantable"
+                :title="p.label"
+                :label="p.grantable ? '' : '你没有该权限，无法授予'"
+                @click="p.grantable && togglePermission(p.key)"
+              >
+                <template #right-icon>
+                  <!-- 受控勾选：统一走 togglePermission 处理依赖关系 -->
+                  <van-checkbox
+                    :model-value="roleForm.permissions.includes(p.key)"
+                    shape="square"
+                    :disabled="!p.grantable"
+                    @click.stop="p.grantable && togglePermission(p.key)"
+                  />
+                </template>
+              </van-cell>
+            </van-cell-group>
+          </template>
+
+          <div class="edit-tip">
+            <template v-if="roleMode === 'create'">
+              账号创建后系统会生成一次性临时密码，使用人首次登录须修改密码。
+            </template>
+            <template v-else>
+              保存后，该账号的菜单、功能权限与数据范围在下次请求时立即生效。
+            </template>
+          </div>
+
+          <div style="margin: 16px; padding-bottom: 30px;">
+            <van-button round block type="primary" native-type="submit" :loading="saving">
+              {{ roleMode === 'create' ? '创建账号' : '保存' }}
+            </van-button>
+          </div>
+        </van-form>
+      </div>
+    </van-popup>
+
+    <!-- 临时密码弹窗：明文密码仅展示一次 -->
+    <van-dialog v-model:show="resultVisible" :title="resultTitle" confirm-button-text="我已记录">
       <div class="reset-result">
         <div class="reset-user">{{ resultUser }}</div>
         <div class="reset-password" @click="copyPassword">{{ resultPassword }}</div>
@@ -121,7 +247,7 @@
           复制密码
         </van-button>
         <div class="reset-tip">
-          该密码仅显示一次，请及时告知用户。用户使用该临时密码登录后，将被强制要求设置自己的新密码；用户在各端的登录状态已失效。
+          该密码仅显示一次，请及时告知使用人。使用该临时密码登录后，将被强制要求设置自己的新密码；原有登录状态已失效。
         </div>
       </div>
     </van-dialog>
@@ -129,81 +255,217 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted } from 'vue'
 import axios from '@/utils/http'
 import { showFailToast, showSuccessToast, showConfirmDialog } from 'vant'
 import DataToolbar from '../components/DataToolbar.vue'
 import { useAuth } from '../composables/useAuth'
 
-const { isSuperAdmin, isAdmin, SUPER_ADMIN_PHONE } = useAuth()
+const { hasPermission } = useAuth()
+
+// 按钮是否显示同时取决于当前账号的权限点与服务端返回的 manageable（层级更低的账号）
+const canAssign = computed(() => hasPermission('role:assign'))
+const canManageUsers = computed(() => hasPermission('user:manage'))
 
 const users = ref([])
 const keyword = ref('')
+const roleFilter = ref('')
+const roleFilterOptions = [
+  { text: '全部用户', value: '' },
+  { text: '后台账号', value: 'backend' },
+  { text: '普通用户', value: 'user' }
+]
+
+const assignableRoles = ref([])
+const services = ref([])
+const permissionGroups = ref([])
+const serviceNameMap = computed(() => Object.fromEntries(services.value.map(s => [s.id, s.name])))
+// 权限依赖：key -> 其隐含的权限
+const permissionImplies = computed(() => Object.fromEntries(
+  permissionGroups.value.flatMap(g => g.permissions).map(p => [p.key, p.implies || []])
+))
+// 新建账号只能选后台角色
+const assignableBackendRoles = computed(() => assignableRoles.value.filter(r => r.role !== 'user'))
 
 const editVisible = ref(false)
 const saving = ref(false)
 const editingId = ref('')
 const form = reactive({ name: '', phone: '', username: '' })
 
+const roleVisible = ref(false)
+const roleMode = ref('edit')
+const roleTarget = ref(null)
+const roleForm = reactive({ account: '', name: '', role: '', serviceScopes: [], permissions: [] })
+const roleOptions = computed(() => roleMode.value === 'create' ? assignableBackendRoles.value : assignableRoles.value)
+const selectedRoleDef = computed(() => assignableRoles.value.find(r => r.role === roleForm.role) || null)
+
+// 切换角色时勾选项改为该角色的默认权限；切回账号原角色时还原其当前权限
+const initialPermissions = (role) => {
+  const target = roleTarget.value
+  if (roleMode.value === 'edit' && target && target.role === role) return [...(target.permissions || [])]
+  const def = assignableRoles.value.find(r => r.role === role)
+  return [...(def?.defaultPermissions || [])]
+}
+watch(() => roleForm.role, (role) => {
+  roleForm.permissions = initialPermissions(role)
+})
+
 const resultVisible = ref(false)
+const resultTitle = ref('密码已重置')
 const resultUser = ref('')
 const resultPassword = ref('')
 
-const roleLabel = (role) => {
-  const map = { admin: '管理员', dsl_admin: 'DSL管理', study_admin: '研学管理', user: '用户' }
-  return map[role] || role || '-'
+const roleTagType = (u) => {
+  if (u.roleLevel >= 100) return 'danger'
+  if (u.roleLevel >= 80) return 'success'
+  if (u.roleLevel > 0) return 'primary'
+  return 'default'
 }
 
-// 找回操作依赖 /api/admin 接口，仅 admin 角色可用；超管账号仅本人可操作
-const canRecover = (user) => {
-  if (!isAdmin.value) return false
-  return user.phone !== SUPER_ADMIN_PHONE || isSuperAdmin.value
+const scopeText = (u) => {
+  if (!u.roleLevel || !Array.isArray(u.serviceScopes)) return ''
+  if (!u.serviceScopes.length) return '未分配'
+  return u.serviceScopes.map(id => serviceNameMap.value[id] || `服务${id}`).join('、')
+}
+
+const roleDesc = (r) => {
+  if (r.needsScopes) return '只能查看、处理指定服务的数据，功能权限可在下方调整'
+  if (Array.isArray(r.defaultScopes) && r.defaultScopes.length) {
+    const names = r.defaultScopes.map(id => serviceNameMap.value[id] || `服务${id}`).join('、')
+    return `历史角色，固定负责：${names}`
+  }
+  if (r.role === 'admin') return '可访问全部服务的数据，功能权限可在下方调整，不能管理 root'
+  if (r.role === 'user') return '取消后台权限'
+  return ''
+}
+
+const fetchRoles = async () => {
+  try {
+    const res = await axios.get('/api/admin/roles')
+    const data = res.data?.data || {}
+    assignableRoles.value = Array.isArray(data.assignable) ? data.assignable : []
+    services.value = Array.isArray(data.services) ? data.services : []
+    permissionGroups.value = Array.isArray(data.permissions) ? data.permissions : []
+  } catch (error) {
+    console.error('[UserList] 获取角色定义失败', error)
+  }
 }
 
 const fetchUsers = async () => {
   const kw = keyword.value.trim()
+  const params = {}
+  if (kw) params.keyword = kw
+  if (roleFilter.value) params.role = roleFilter.value
   try {
-    if (isAdmin.value) {
-      const res = await axios.get('/api/admin/users', { params: kw ? { keyword: kw } : {} })
-      users.value = Array.isArray(res.data?.data) ? res.data.data : []
-      return
-    }
-    // 非 admin 角色沿用 legacy 接口（返回裸数组），关键词在本地过滤
-    const res = await axios.get('/api/users')
-    const raw = Array.isArray(res.data) ? res.data : (res.data?.data || res.data?.users || [])
-    const list = Array.isArray(raw) ? raw : []
-    users.value = kw
-      ? list.filter(u => [u.phone, u.name, u.username]
-        .some(field => String(field || '').toLowerCase().includes(kw.toLowerCase())))
-      : list
+    const res = await axios.get('/api/admin/users', { params })
+    users.value = Array.isArray(res.data?.data) ? res.data.data : []
   } catch (error) {
-    showFailToast('获取用户数据失败')
+    showFailToast(error?.response?.data?.message || '获取用户数据失败')
     console.error(error)
   }
 }
 
 const onReset = () => {
   keyword.value = ''
+  roleFilter.value = ''
   fetchUsers()
 }
 
-const toggleUserRole = async (user) => {
-  if (!isSuperAdmin.value) {
-    showFailToast('仅超级管理员可调整权限')
+const toggleScope = (id) => {
+  const list = roleForm.serviceScopes
+  const idx = list.indexOf(id)
+  if (idx === -1) list.push(id)
+  else list.splice(idx, 1)
+}
+
+// 勾选时补齐依赖权限，取消时一并取消依赖它的权限（与服务端规则一致）
+const togglePermission = (key) => {
+  const list = roleForm.permissions
+  if (list.includes(key)) {
+    roleForm.permissions = list.filter(p => p !== key && !(permissionImplies.value[p] || []).includes(key))
+  } else {
+    roleForm.permissions = [...new Set([...list, key, ...(permissionImplies.value[key] || [])])]
+  }
+}
+
+const resetPermissions = () => {
+  const def = selectedRoleDef.value
+  roleForm.permissions = [...(def?.defaultPermissions || [])]
+}
+
+const openCreate = () => {
+  roleMode.value = 'create'
+  roleTarget.value = null
+  roleForm.account = ''
+  roleForm.name = ''
+  roleForm.role = assignableBackendRoles.value.find(r => r.role === 'service_admin')?.role ||
+    assignableBackendRoles.value[0]?.role || ''
+  roleForm.serviceScopes = []
+  roleForm.permissions = initialPermissions(roleForm.role)
+  roleVisible.value = true
+}
+
+const openRole = (user) => {
+  roleMode.value = 'edit'
+  roleTarget.value = user
+  roleForm.role = user.role || 'user'
+  roleForm.serviceScopes = user.role === 'service_admin' && Array.isArray(user.serviceScopes)
+    ? [...user.serviceScopes]
+    : []
+  roleForm.permissions = initialPermissions(roleForm.role)
+  roleVisible.value = true
+}
+
+const submitRole = async () => {
+  if (!roleForm.role) {
+    showFailToast('请选择角色')
     return
   }
-  if (user.phone === SUPER_ADMIN_PHONE) {
-    showFailToast('超级管理员权限不可修改')
+  const needsScopes = !!selectedRoleDef.value?.needsScopes
+  if (needsScopes && roleForm.serviceScopes.length === 0) {
+    showFailToast('请至少选择一个负责的服务')
     return
   }
-  const newRole = user.role === 'admin' ? 'user' : 'admin'
+  const customizable = !!selectedRoleDef.value?.customizable
+  if (customizable && roleForm.permissions.length === 0) {
+    showFailToast('请至少勾选一项功能权限')
+    return
+  }
+  const payload = {
+    role: roleForm.role,
+    serviceScopes: needsScopes ? [...roleForm.serviceScopes] : undefined,
+    permissions: customizable ? [...roleForm.permissions] : undefined
+  }
+
+  saving.value = true
   try {
-    await axios.post('/api/user/role', { id: user.id, role: newRole })
-    user.role = newRole
-    showSuccessToast('权限更新成功')
+    if (roleMode.value === 'create') {
+      const account = roleForm.account.trim()
+      if (!/^[A-Za-z0-9_@.\-]{4,32}$/.test(account)) {
+        showFailToast('登录账号需为4-32位字母、数字或 _ @ . -')
+        return
+      }
+      const res = await axios.post('/api/admin/users', { ...payload, account, name: roleForm.name.trim() })
+      if (!res.data?.success) throw new Error(res.data?.message || '创建失败')
+      roleVisible.value = false
+      resultTitle.value = '账号已创建'
+      resultUser.value = `${res.data.data?.name || account}（${account}）· ${res.data.data?.roleLabel || ''}`
+      resultPassword.value = res.data.password
+      resultVisible.value = true
+    } else {
+      const target = roleTarget.value
+      if (!target) return
+      const res = await axios.post(`/api/admin/users/${target.id}/role`, payload)
+      if (!res.data?.success) throw new Error(res.data?.message || '保存失败')
+      showSuccessToast('角色与权限已更新')
+      roleVisible.value = false
+    }
+    await fetchUsers()
   } catch (error) {
-    showFailToast('权限更新失败')
+    showFailToast(error?.response?.data?.message || error.message || '保存失败')
     console.error(error)
+  } finally {
+    saving.value = false
   }
 }
 
@@ -252,9 +514,11 @@ const resetPassword = async (user) => {
   try {
     const res = await axios.post(`/api/admin/users/${user.id}/reset-password`, {})
     if (!res.data?.success) throw new Error(res.data?.message || '重置失败')
-    resultUser.value = `${user.name || '-'}（${user.phone || '-'}）`
+    resultTitle.value = '密码已重置'
+    resultUser.value = `${user.name || '-'}（${user.username || user.phone || '-'}）`
     resultPassword.value = res.data.password
     resultVisible.value = true
+    await fetchUsers()
   } catch (error) {
     showFailToast(error?.response?.data?.message || error.message || '重置失败')
     console.error(error)
@@ -308,7 +572,10 @@ const copyPassword = async () => {
   }
 }
 
-onMounted(fetchUsers)
+onMounted(() => {
+  fetchRoles()
+  fetchUsers()
+})
 </script>
 
 <style scoped>
@@ -316,6 +583,16 @@ onMounted(fetchUsers)
   flex: 1;
   min-width: 0;
   padding: 0;
+  background: transparent;
+}
+
+.role-filter {
+  min-width: 110px;
+}
+
+.role-filter :deep(.van-dropdown-menu__bar) {
+  height: 34px;
+  box-shadow: none;
   background: transparent;
 }
 
@@ -342,6 +619,13 @@ onMounted(fetchUsers)
   gap: 6px;
 }
 
+.user-tags {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+
 .action-buttons {
   display: flex;
   flex-wrap: wrap;
@@ -353,6 +637,7 @@ onMounted(fetchUsers)
   padding: 20px;
   overflow-y: auto;
   height: 100%;
+  box-sizing: border-box;
 }
 
 .edit-header {
@@ -362,6 +647,25 @@ onMounted(fetchUsers)
 .edit-header h3 {
   margin: 0;
   font-size: 18px;
+}
+
+.edit-sub {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.role-group {
+  margin-top: 12px;
+}
+
+.perm-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 16px 16px 0;
+  font-size: 14px;
+  color: var(--text-color);
 }
 
 .edit-tip {
