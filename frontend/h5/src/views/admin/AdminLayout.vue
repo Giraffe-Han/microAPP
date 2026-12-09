@@ -41,7 +41,7 @@ const titleMap = {
   '/admin/reviews': '评价管理',
   '/admin/audit-logs': '操作日志',
   '/admin/medical/orders': '配送订单管理',
-  '/admin/medical/certifications': '认证审核',
+  '/admin/medical/certifications': '身份登记审核',
   '/admin/medical/pads': '起降场管理'
 }
 

@@ -119,7 +119,7 @@ const goToDetail = (id) => {
   } else if (id === 9) {
     router.push('/study')
   } else if (id === 14) {
-    router.push('/medical/certification/status')
+    router.push('/medical')
   } else if (id === 'reviews') {
     router.push('/reviews')
   } else {

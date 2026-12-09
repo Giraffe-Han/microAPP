@@ -111,13 +111,15 @@
 
 <script setup>
 import { onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import { showSuccessToast, showFailToast } from 'vant'
 import axios, { authStorage } from '@/utils/http'
 import { smartBack } from '@/utils/miniprogram'
 import { checkPassword, passwordHint } from '@/utils/password'
+import { authPageLocation, afterLoginLocation } from '@/utils/authNavigation'
 
 const router = useRouter()
+const route = useRoute()
 const onBack = () => smartBack(router)
 const loading = ref(false)
 
@@ -170,7 +172,7 @@ const goAgreement = (type) => {
 }
 
 const goLogin = () => {
-  router.replace('/login')
+  router.replace(authPageLocation('/login', route.query))
 }
 
 const onSubmit = async (values) => {
@@ -197,7 +199,7 @@ const onSubmit = async (values) => {
     authStorage.setTokens(res.data.accessToken, res.data.refreshToken)
 
     showSuccessToast('注册成功')
-    router.push('/home')
+    router.replace(afterLoginLocation(route.query, res.data.user))
   } catch (error) {
     console.error(error)
     showFailToast(error?.response?.data?.message || error?.message || '注册失败')

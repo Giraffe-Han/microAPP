@@ -427,16 +427,15 @@ const onProjectClick = (item) => {
       router.push({ path: `/service-apply/${serviceId}`, query: { role } })
     }
   } else if (serviceId === '1' && item.name === '医疗运输') {
-    // 与「医疗配送」入口保持一致：进入认证/订单入口页
-    router.push('/medical/certification/status')
+    // 与「医疗配送」入口保持一致，进入订单工作台。
+    router.push('/medical')
   }
 }
 
 onMounted(() => {
-  // 医疗配送无需服务介绍页，直接进入认证/订单入口页（认证状态页）
-  // 已认证：展示去下单/我的订单入口；未认证：引导先完成身份认证
+  // 医疗配送直接进入订单工作台，身份登记仅在需要时引导。
   if (serviceId === '14') {
-    router.replace('/medical/certification/status')
+    router.replace('/medical')
     return
   }
   fetchServiceData()

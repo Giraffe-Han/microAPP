@@ -36,6 +36,22 @@ async function query(text, params = []) {
     return client.query(text, params);
 }
 
+// 同一连接内执行事务，供医疗订单行锁使用。
+async function withTransaction(work) {
+    const client = await createPool().connect();
+    try {
+        await client.query('BEGIN');
+        const result = await work(client);
+        await client.query('COMMIT');
+        return result;
+    } catch (err) {
+        await client.query('ROLLBACK');
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
 async function ensureJsonStoreTable() {
     if (!USE_POSTGRES) return;
     await query(`
@@ -50,6 +66,7 @@ async function ensureJsonStoreTable() {
 module.exports = {
     USE_POSTGRES,
     query,
+    withTransaction,
     ensureJsonStoreTable
 };
 

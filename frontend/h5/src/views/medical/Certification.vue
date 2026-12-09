@@ -1,12 +1,12 @@
 <template>
   <div class="certification-page">
       <HomeFloatButton />
-    <van-nav-bar title="寄件人认证" left-arrow @click-left="onBack" fixed placeholder />
+    <van-nav-bar title="医疗配送身份登记" left-arrow @click-left="onBack" fixed placeholder />
 
     <div class="form-container">
       <van-notice-bar
         left-icon="info-o"
-        text="医疗配送需身份登记后方可下单，请如实填写信息"
+        text="登记姓名和所属单位，人工审核通过后即可使用；无需身份证或人脸识别"
       />
 
       <van-form @submit="onSubmit" ref="formRef">
@@ -26,26 +26,26 @@
           />
         </van-cell-group>
 
-        <van-cell-group inset title="机构信息">
+        <van-cell-group inset title="单位信息">
           <van-field
             v-model="orgTypeText"
             is-link
             readonly
-            label="机构类型"
-            placeholder="请选择机构类型"
+            label="单位类型"
+            placeholder="请选择单位类型"
             @click="showOrgTypePicker = true"
-            :rules="[{ required: true, message: '请选择机构类型' }]"
+            :rules="[{ required: true, message: '请选择单位类型' }]"
           />
           <van-field
             v-model="form.org_name"
-            label="机构名称"
-            placeholder="请输入机构全称"
-            :rules="[{ required: true, message: '请输入机构名称' }]"
+            label="单位名称"
+            placeholder="请输入单位全称"
+            :rules="[{ required: true, message: '请输入单位名称' }]"
           />
           <van-field
             v-model="form.org_address"
-            label="机构地址"
-            placeholder="请输入机构地址（选填）"
+            label="单位地址"
+            placeholder="请输入单位地址（选填）"
           />
           <van-field
             v-model="form.position"
@@ -68,17 +68,18 @@
             type="primary"
             block
             round
-            native-type="submit"
+            native-type="button"
+            @click="manualSubmit"
             :loading="submitting"
             :disabled="!agreed"
           >
-            提交认证
+            提交身份登记
           </van-button>
         </div>
       </van-form>
     </div>
 
-    <!-- 机构类型选择器 -->
+    <!-- 单位类型选择器 -->
     <van-popup v-model:show="showOrgTypePicker" position="bottom" round>
       <van-picker
         :columns="orgTypeOptions"
@@ -103,7 +104,7 @@
 
 <script setup>
 import HomeFloatButton from '@/components/HomeFloatButton.vue'
-import { ref, reactive } from 'vue'
+import { ref, reactive, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { showSuccessToast, showFailToast } from 'vant'
 import { useMedicalStore } from '@/stores/medical'
@@ -120,6 +121,29 @@ const form = reactive({
   org_name: '',
   org_address: '',
   position: ''
+})
+
+const formRef = ref(null)
+function manualSubmit() { formRef.value?.submit() }
+
+onMounted(async () => {
+  // 账号昵称不能当作已核验的真实姓名；仅用作可编辑的登记默认值。
+  try {
+    const user = JSON.parse(localStorage.getItem('user') || 'null')
+    form.real_name = user?.name || ''
+    form.phone = user?.phone || ''
+  } catch { /* 保持空表单 */ }
+  store.certification = null
+  await store.fetchCertificationStatus()
+  const saved = store.certification
+  if (saved?.status === 'approved' || saved?.status === 'pending') {
+    router.replace('/medical/certification/status')
+    return
+  }
+  if (saved?.status === 'rejected') {
+    for (const key of Object.keys(form)) form[key] = saved[key] || ''
+    orgTypeText.value = orgTypeOptions.find(o => o.value === form.org_type)?.text || ''
+  }
 })
 
 const agreed = ref(false)

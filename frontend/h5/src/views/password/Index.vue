@@ -67,6 +67,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { showSuccessToast, showFailToast } from 'vant'
 import axios, { authStorage } from '@/utils/http'
 import { checkPassword, passwordHint } from '@/utils/password'
+import { authPageLocation, afterLoginLocation, getReturnTarget } from '@/utils/authNavigation'
+import { canAccessAdmin } from '@/utils/permission'
 
 const route = useRoute()
 const router = useRouter()
@@ -102,17 +104,18 @@ const validateConfirm = (value) => value === form.value.newPassword
 onMounted(() => {
   // 未登录（无令牌）时回到登录页
   if (!authStorage.getAccessToken()) {
-    router.replace('/login')
+    router.replace(authPageLocation('/login', route.query))
   }
 })
 
 // 强制改密时，返回等同于退出登录；常规改密则返回上一页
 const onBack = () => {
   if (forced.value) {
-    axios.post('/api/auth/logout').catch(() => {})
+    const token = authStorage.getAccessToken()
+    axios.post('/api/auth/logout', {}, { headers: { Authorization: `Bearer ${token}` } }).catch(() => {})
     localStorage.removeItem('user')
     authStorage.clearTokens()
-    router.replace('/login')
+    router.replace(authPageLocation('/login', route.query))
     return
   }
   router.back()
@@ -143,9 +146,8 @@ const onSubmit = async () => {
     } catch (e) { /* ignore */ }
 
     showSuccessToast('密码修改成功')
-    setTimeout(() => {
-      router.replace('/home')
-    }, 1000)
+    const fallback = forced.value && canAccessAdmin(cachedUser) ? '/admin' : '/home'
+    router.replace(afterLoginLocation({ redirect: getReturnTarget(route.query) || fallback }, { mustChangePassword: false }, fallback))
   } catch (error) {
     console.error(error)
     showFailToast(error?.response?.data?.message || error?.message || '密码修改失败')

@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { USE_POSTGRES, ensureJsonStoreTable, query } = require('./db/pg');
+const { USE_POSTGRES, ensureJsonStoreTable, query, withTransaction } = require('./db/pg');
 const { cache, CacheKeys } = require('./cache');
 const { logger } = require('./logger');
 
@@ -294,13 +294,64 @@ async function writeReviewsDB(data) {
 
 // ==================== 医疗配送模块存储 ====================
 
+// 订单每次读取最新快照，避免轮询、多进程及签收读到旧缓存。
 async function readMedicalOrdersDB() {
-    return cache.getOrSet(CacheKeys.MEDICAL_ORDERS, () => readJsonStore(JSON_KEYS.medical_orders, []), 30 * 1000);
+    let raw;
+    if (USE_POSTGRES) {
+        const result = await query('SELECT data FROM json_store WHERE key = $1', [JSON_KEYS.medical_orders]);
+        raw = result.rows.length ? result.rows[0].data : [];
+    } else {
+        raw = fs.existsSync(MEDICAL_ORDERS_FILE) ? fs.readFileSync(MEDICAL_ORDERS_FILE, 'utf8') : [];
+    }
+    const orders = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!Array.isArray(orders)) throw new Error('医疗订单存储格式无效');
+    return orders;
+}
+
+let medicalMutationQueue = Promise.resolve();
+
+// 回调必须同步，网络请求放在事务外；所有订单变更共用此入口。
+function mutateMedicalOrdersDB(change) {
+    const work = async () => {
+        if (USE_POSTGRES) {
+            return withTransaction(async client => {
+                await client.query("INSERT INTO json_store (key, data) VALUES ('medical_orders', '[]'::jsonb) ON CONFLICT (key) DO NOTHING");
+                const result = await client.query("SELECT data FROM json_store WHERE key = 'medical_orders' FOR UPDATE");
+                const raw = result.rows[0].data;
+                const orders = typeof raw === 'string' ? JSON.parse(raw) : raw;
+                if (!Array.isArray(orders)) throw new Error('医疗订单存储格式无效');
+                const before = JSON.stringify(orders);
+                const value = change(orders);
+                if (value && typeof value.then === 'function') throw new Error('订单变更回调不能包含异步操作');
+                if (before !== JSON.stringify(orders)) {
+                    await client.query("UPDATE json_store SET data = $1::jsonb, updated_at = NOW() WHERE key = 'medical_orders'", [JSON.stringify(orders)]);
+                }
+                return value;
+            });
+        }
+        // JSON 模式保持单进程串行，损坏文件不能被空数组覆盖。
+        const orders = fs.existsSync(MEDICAL_ORDERS_FILE) ? JSON.parse(fs.readFileSync(MEDICAL_ORDERS_FILE, 'utf8')) : [];
+        if (!Array.isArray(orders)) throw new Error('医疗订单存储格式无效');
+        const before = JSON.stringify(orders);
+        const value = change(orders);
+        if (value && typeof value.then === 'function') throw new Error('订单变更回调不能包含异步操作');
+        if (before !== JSON.stringify(orders)) {
+            const temporary = MEDICAL_ORDERS_FILE + '.tmp';
+            fs.writeFileSync(temporary, JSON.stringify(orders, null, 2));
+            fs.renameSync(temporary, MEDICAL_ORDERS_FILE);
+        }
+        return value;
+    };
+    const pending = medicalMutationQueue.then(work);
+    medicalMutationQueue = pending.catch(() => {});
+    return pending;
 }
 
 async function writeMedicalOrdersDB(data) {
-    cache.delete(CacheKeys.MEDICAL_ORDERS);
-    return writeJsonStore(JSON_KEYS.medical_orders, data);
+    return mutateMedicalOrdersDB(orders => {
+        orders.splice(0, orders.length, ...data);
+        return true;
+    });
 }
 
 async function readMedicalCertificationsDB() {
@@ -386,6 +437,7 @@ module.exports = {
     writeReviewsDB,
     readMedicalOrdersDB,
     writeMedicalOrdersDB,
+    mutateMedicalOrdersDB,
     readMedicalCertificationsDB,
     writeMedicalCertificationsDB,
     readMedicalPadsDB,

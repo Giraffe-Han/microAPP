@@ -25,6 +25,7 @@ export const useMedicalStore = defineStore('medical', {
 
     // 当前订单详情
     currentOrder: null,
+    detailRequestId: 0,
 
     // 管理端数据
     adminOrders: [],
@@ -145,8 +146,9 @@ export const useMedicalStore = defineStore('medical', {
     },
 
     async fetchOrderDetail(id) {
-      const res = await axios.get(`/api/medical/orders/${id}`)
-      if (res.data?.success) {
+      const requestId = ++this.detailRequestId
+      const res = await axios.get(`/api/medical/orders/${id}`, { timeout: 15000 })
+      if (res.data?.success && requestId === this.detailRequestId) {
         this.currentOrder = res.data.data
       }
       return res.data

@@ -16,6 +16,7 @@
       </template>
     </DataToolbar>
 
+    <div style="font-size: 12px; color: #86868b; margin-bottom: 8px;">统计范围：当前已加载的订单</div>
     <!-- 统计卡片 -->
     <div class="stats-row">
       <div class="stat-card">
@@ -51,14 +52,14 @@
           <template #label>
             <div class="order-info">
               <div class="route-line">
-                <span class="from">{{ order.sender_name }} · {{ order.pickup_pad_name || '取件点' }}</span>
+                <span class="from">{{ order.sender?.name || order.sender_name }} · {{ order.route?.departure_name || order.pickup_pad_name || '取件点' }}</span>
                 <span class="arrow">→</span>
-                <span class="to">{{ order.receiver_name }} · {{ order.delivery_pad_name || '送达点' }}</span>
+                <span class="to">{{ order.receiver?.name || order.receiver_name }} · {{ order.route?.arrival_name || order.delivery_pad_name || '送达点' }}</span>
               </div>
               <div class="meta-line">
-                <span>{{ order.item_type_label || order.item_type }}</span>
+                <span>{{ order.item?.type_label || order.item_type_label || order.item_type }}</span>
                 <span>{{ order.urgency_label || order.urgency }}</span>
-                <span>¥{{ order.estimated_fee || '-' }}</span>
+                <span v-if="order.logistics">{{ order.logistics.waybill_no || '待推送' }} · {{ order.logistics.platform_status || '等待同步' }}</span>
                 <span>{{ formatTime(order.created_at) }}</span>
               </div>
             </div>
@@ -67,12 +68,14 @@
         <van-cell :border="false">
           <template #title>
             <div class="order-actions">
-              <van-button v-if="order.status === 'pending'" type="primary" size="small" @click="handleAccept(order)">接单</van-button>
-              <van-button v-if="order.status === 'accepted'" type="primary" size="small" @click="handlePickup(order)">标记取件</van-button>
-              <van-button v-if="order.status === 'pickup'" type="primary" size="small" @click="handleDeliver(order)">开始配送</van-button>
-              <van-button v-if="order.status === 'delivering'" type="success" size="small" @click="handleDelivered(order)">已送达</van-button>
-              <van-button v-if="order.status === 'delivered'" type="success" size="small" @click="handleComplete(order)">确认完成</van-button>
-              <van-button v-if="['pending','accepted','pickup','delivering'].includes(order.status)" type="danger" size="small" plain @click="handleException(order)">异常</van-button>
+              <van-button v-if="order.status === 'pending'" type="primary" size="small" @click="handleAccept(order)">确认订单</van-button>
+              <van-button v-if="canRetry(order)" type="warning" size="small" @click="handleRetry(order)">重试推送</van-button>
+              <van-button v-if="canCancel(order)" type="danger" size="small" plain @click="handleCancel(order)">取消订单</van-button>
+              <van-button v-if="order.status === 'accepted' && !order.logistics" type="primary" size="small" @click="handlePickup(order)">标记取件</van-button>
+              <van-button v-if="order.status === 'pickup' && !order.logistics" type="primary" size="small" @click="handleDeliver(order)">开始配送</van-button>
+              <van-button v-if="order.status === 'delivering' && !order.logistics" type="success" size="small" @click="handleDelivered(order)">已送达</van-button>
+              <van-button v-if="order.status === 'delivered' && !order.logistics" type="success" size="small" @click="handleComplete(order)">确认完成</van-button>
+              <van-button v-if="['pending','accepted','pickup','delivering','delivered'].includes(order.status)" type="danger" size="small" plain @click="handleException(order)">异常</van-button>
               <van-button size="small" plain @click="showDetail(order)">详情</van-button>
             </div>
           </template>
@@ -94,36 +97,41 @@
           <van-cell title="创建时间" :value="formatTime(currentOrder.created_at)" />
         </van-cell-group>
 
+        <MedicalLogisticsInfo :order="currentOrder" />
+
         <van-cell-group title="寄件信息" inset>
-          <van-cell title="寄件人" :value="currentOrder.sender_name" />
-          <van-cell title="联系电话" :value="currentOrder.sender_phone" is-link :url="'tel:' + currentOrder.sender_phone" />
-          <van-cell title="取件点" :value="currentOrder.pickup_pad_name" />
+          <van-cell title="寄件人" :value="currentOrder.sender?.name || currentOrder.sender_name" />
+          <van-cell title="联系电话" :value="currentOrder.sender?.phone || currentOrder.sender_phone" is-link :url="'tel:' + (currentOrder.sender?.phone || currentOrder.sender_phone)" />
+          <van-cell title="取件点" :value="currentOrder.route?.departure_name || currentOrder.pickup_pad_name" />
         </van-cell-group>
 
         <van-cell-group title="收件信息" inset>
-          <van-cell title="收件人" :value="currentOrder.receiver_name" />
-          <van-cell title="联系电话" :value="currentOrder.receiver_phone" is-link :url="'tel:' + currentOrder.receiver_phone" />
-          <van-cell title="送达点" :value="currentOrder.delivery_pad_name" />
+          <van-cell title="收件人" :value="currentOrder.receiver?.name || currentOrder.receiver_name" />
+          <van-cell title="联系电话" :value="currentOrder.receiver?.phone || currentOrder.receiver_phone" is-link :url="'tel:' + (currentOrder.receiver?.phone || currentOrder.receiver_phone)" />
+          <van-cell title="送达点" :value="currentOrder.route?.arrival_name || currentOrder.delivery_pad_name" />
         </van-cell-group>
 
         <van-cell-group title="物品信息" inset>
-          <van-cell title="物品类型" :value="currentOrder.item_type_label || currentOrder.item_type" />
-          <van-cell title="物品名称" :value="currentOrder.item_name || '-'" />
+          <van-cell title="物品类型" :value="currentOrder.item?.type_label || currentOrder.item_type_label || currentOrder.item_type" />
+          <van-cell v-if="currentOrder.item?.description" title="备注" :label="currentOrder.item.description" />
           <van-cell title="数量" :value="currentOrder.item?.quantity ? `${currentOrder.item.quantity}${currentOrder.item.unit || ''}` : (currentOrder.item?.weight ? currentOrder.item.weight + 'kg' : (currentOrder.weight ? currentOrder.weight + 'kg' : '-'))" />
-          <van-cell title="温控要求" :value="currentOrder.temperature_control ? '是' : '否'" />
+          <van-cell title="温控要求" :value="currentOrder.item?.temp_labels?.join('、') || '无'" />
           <van-cell v-if="currentOrder.remark" title="备注" :value="currentOrder.remark" />
         </van-cell-group>
 
         <van-cell-group title="时间线" inset v-if="currentOrder.timeline && currentOrder.timeline.length">
-          <van-cell v-for="(item, idx) in currentOrder.timeline" :key="idx" :title="item.action_label || item.action" :value="formatTime(item.time)" :label="item.remark || ''" />
+          <van-cell v-for="(item, idx) in currentOrder.timeline" :key="idx" :title="item.label || item.action_label || item.action" :value="formatTime(item.time)" :label="item.remark || ''" />
         </van-cell-group>
 
         <div class="detail-actions">
-          <van-button v-if="currentOrder.status === 'pending'" type="primary" block @click="handleAccept(currentOrder); detailVisible = false;">接单</van-button>
-          <van-button v-if="currentOrder.status === 'accepted'" type="primary" block @click="handlePickup(currentOrder); detailVisible = false;">标记取件</van-button>
-          <van-button v-if="currentOrder.status === 'pickup'" type="primary" block @click="handleDeliver(currentOrder); detailVisible = false;">开始配送</van-button>
-          <van-button v-if="currentOrder.status === 'delivering'" type="success" block @click="handleDelivered(currentOrder); detailVisible = false;">已送达</van-button>
-          <van-button v-if="currentOrder.status === 'delivered'" type="success" block @click="handleComplete(currentOrder); detailVisible = false;">确认完成</van-button>
+          <van-button v-if="currentOrder.status === 'pending'" type="primary" block @click="handleAccept(currentOrder); detailVisible = false;">确认订单</van-button>
+          <van-button v-if="canRetry(currentOrder)" type="warning" block @click="handleRetry(currentOrder)">重试推送</van-button>
+          <van-button v-if="canCancel(currentOrder)" type="danger" block @click="handleCancel(currentOrder)">取消订单</van-button>
+          <van-button v-if="currentOrder.status === 'accepted' && !currentOrder.logistics" type="primary" block @click="handlePickup(currentOrder); detailVisible = false;">标记取件</van-button>
+          <van-button v-if="currentOrder.status === 'pickup' && !currentOrder.logistics" type="primary" block @click="handleDeliver(currentOrder); detailVisible = false;">开始配送</van-button>
+          <van-button v-if="currentOrder.status === 'delivering' && !currentOrder.logistics" type="success" block @click="handleDelivered(currentOrder); detailVisible = false;">已送达</van-button>
+          <van-button v-if="currentOrder.status === 'delivered' && !currentOrder.logistics" type="success" block @click="handleComplete(currentOrder); detailVisible = false;">确认完成</van-button>
+          <van-button v-if="['pending','accepted','pickup','delivering','delivered'].includes(currentOrder.status)" type="danger" plain block @click="handleException(currentOrder)">标记异常</van-button>
         </div>
       </div>
     </van-popup>
@@ -136,15 +144,16 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
-import { showSuccessToast, showFailToast, showLoadingToast } from 'vant'
+import { ref, reactive, onMounted, onBeforeUnmount, watch } from 'vue'
+import { showSuccessToast, showFailToast, showConfirmDialog } from 'vant'
+import MedicalLogisticsInfo from '@/components/MedicalLogisticsInfo.vue'
 import axios from '@/utils/http'
 import DataToolbar from '../components/DataToolbar.vue'
 
 const statusOptions = [
   { text: '全部状态', value: '' },
   { text: '待接单', value: 'pending' },
-  { text: '已接单', value: 'accepted' },
+  { text: '已确认', value: 'accepted' },
   { text: '待取件', value: 'pickup' },
   { text: '配送中', value: 'delivering' },
   { text: '已送达', value: 'delivered' },
@@ -155,7 +164,7 @@ const statusOptions = [
 
 const statusMap = {
   pending: '待接单',
-  accepted: '已接单',
+  accepted: '已确认',
   pickup: '待取件',
   delivering: '配送中',
   delivered: '已送达',
@@ -200,129 +209,130 @@ const formatTime = (t) => {
   return `${d.getMonth() + 1}/${d.getDate()} ${d.getHours().toString().padStart(2, '0')}:${d.getMinutes().toString().padStart(2, '0')}`
 }
 
-const fetchOrders = async () => {
+let disposed = false
+let listRequestId = 0
+let detailRequestId = 0
+let detailInFlight = 0
+let listTimer, detailTimer
+const busyOrders = new Set()
+const listParams = (nextPage, limit = pageSize) => ({
+  page: nextPage, limit, status: filters.status || undefined, search: filters.keyword || undefined
+})
+
+const fetchOrders = async ({ silent = false, preserve = false } = {}) => {
+  if (disposed || (silent && (document.hidden || loading.value || loadingMore.value))) return
+  const requestId = ++listRequestId
+  const requestedPages = preserve ? page.value : 1
   loading.value = true
-  page.value = 1
-  finished.value = false
+  loadingMore.value = false
   try {
-    const params = { page: 1, pageSize }
-    if (filters.status) params.status = filters.status
-    if (filters.keyword) params.keyword = filters.keyword
-    const res = await axios.get('/api/medical/orders', { params })
+    const res = await axios.get('/api/medical/orders', { params: listParams(1, requestedPages * pageSize), timeout: 15000 })
+    if (disposed || requestId !== listRequestId) return
     if (res.data?.success) {
       orders.value = res.data.data.list || res.data.data || []
-      const total = res.data.data.total || orders.value.length
-      if (orders.value.length >= total) finished.value = true
+      page.value = Math.max(1, Math.ceil(orders.value.length / pageSize))
+      const total = res.data.total ?? res.data.data.total ?? orders.value.length
+      finished.value = orders.value.length >= total
       computeStats()
     }
   } catch (err) {
-    showFailToast('获取订单失败')
+    if (!disposed && requestId === listRequestId && !silent) showFailToast(err.response?.data?.message || '获取订单失败')
   } finally {
-    loading.value = false
+    if (requestId === listRequestId) loading.value = false
   }
 }
 
 const loadMore = async () => {
-  if (finished.value) return
-  page.value++
+  if (disposed || finished.value || loading.value) { loadingMore.value = false; return }
+  const requestId = listRequestId
+  const nextPage = page.value + 1
   try {
-    const params = { page: page.value, pageSize }
-    if (filters.status) params.status = filters.status
-    if (filters.keyword) params.keyword = filters.keyword
-    const res = await axios.get('/api/medical/orders', { params })
+    const res = await axios.get('/api/medical/orders', { params: listParams(nextPage), timeout: 15000 })
+    if (disposed || requestId !== listRequestId) return
     if (res.data?.success) {
       const list = res.data.data.list || res.data.data || []
       orders.value.push(...list)
-      if (list.length < pageSize) finished.value = true
+      page.value = nextPage
+      finished.value = orders.value.length >= (res.data.total ?? Infinity) || list.length < pageSize
+      computeStats()
     }
   } catch (err) {
-    // ignore
+    if (!disposed && requestId === listRequestId) showFailToast('加载更多失败，请重试')
   } finally {
-    loadingMore.value = false
+    if (requestId === listRequestId) loadingMore.value = false
   }
 }
 
 const computeStats = () => {
-  const today = new Date().toISOString().slice(0, 10)
+  const day = time => new Date(time).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' })
+  const today = day(Date.now())
   stats.pending = orders.value.filter(o => o.status === 'pending').length
   stats.delivering = orders.value.filter(o => ['accepted', 'pickup', 'delivering'].includes(o.status)).length
   stats.exception = orders.value.filter(o => o.status === 'exception').length
-  stats.today = orders.value.filter(o => o.created_at && o.created_at.slice(0, 10) === today).length
+  stats.today = orders.value.filter(o => o.created_at && day(o.created_at) === today).length
+}
+
+const refreshDetail = async (initial = false) => {
+  if (disposed || !detailVisible.value || !currentOrder.value || document.hidden || detailInFlight) return
+  if (!initial && ['completed', 'cancelled'].includes(currentOrder.value.status)) return
+  const id = currentOrder.value.id
+  const requestId = ++detailRequestId
+  detailInFlight = requestId
+  try {
+    const res = await axios.get(`/api/medical/orders/${id}`, { timeout: 15000 })
+    if (!disposed && detailVisible.value && requestId === detailRequestId && res.data?.success) currentOrder.value = res.data.data
+  } catch (err) {
+    if (!disposed && requestId === detailRequestId && initial) showFailToast(err.response?.data?.message || '获取详情失败')
+  } finally {
+    if (detailInFlight === requestId) detailInFlight = 0
+  }
 }
 
 const showDetail = (order) => {
+  detailRequestId++
+  detailInFlight = 0
   currentOrder.value = order
   detailVisible.value = true
+  void refreshDetail(true)
 }
 
-const handleAccept = async (order) => {
+const canRetry = order => ['accepted', 'pickup'].includes(order.status) && !order.logistics?.cancel_pending && ['failed', 'rejected'].includes(order.logistics?.push_status)
+const canCancel = order => ['pending', 'accepted', 'pickup'].includes(order.status) && !order.logistics?.cancel_pending && (!order.logistics?.platform_status || order.logistics.platform_status === '待配送')
+
+const performAction = async (order, action, message, body) => {
+  if (busyOrders.has(order.id)) return
+  busyOrders.add(order.id)
   try {
-    const res = await axios.post(`/api/medical/orders/${order.id}/accept`)
-    if (res.data?.success) {
-      showSuccessToast('接单成功')
-      fetchOrders()
-    } else {
-      showFailToast(res.data?.message || '操作失败')
+    const res = await axios.post(`/api/medical/orders/${order.id}/${action}`, body, { timeout: 20000 })
+    if (!disposed) {
+      if (res.data?.success) showSuccessToast(res.data.message || message)
+      else showFailToast(res.data?.message || '操作未完成')
     }
   } catch (err) {
-    showFailToast('操作失败')
+    if (!disposed) showFailToast(err.response?.data?.message || '操作未确认，请刷新订单查看')
+  } finally {
+    busyOrders.delete(order.id)
+    if (!disposed) {
+      await fetchOrders({ preserve: true })
+      // 操作后的详情请求使此前的轮询响应失效。
+      detailRequestId++
+      detailInFlight = 0
+      await refreshDetail(true)
+    }
   }
 }
 
-const handlePickup = async (order) => {
+const handleAccept = order => performAction(order, 'accept', '订单已确认')
+const handleRetry = order => performAction(order, 'logistics/retry', '推送成功')
+const handlePickup = order => performAction(order, 'pickup', '已标记取件')
+const handleDeliver = order => performAction(order, 'deliver', '开始配送')
+const handleDelivered = order => performAction(order, 'delivered', '已送达')
+const handleComplete = order => performAction(order, 'complete', '已完成')
+const handleCancel = async (order) => {
   try {
-    const res = await axios.post(`/api/medical/orders/${order.id}/pickup`)
-    if (res.data?.success) {
-      showSuccessToast('已标记取件')
-      fetchOrders()
-    } else {
-      showFailToast(res.data?.message || '操作失败')
-    }
-  } catch (err) {
-    showFailToast('操作失败')
-  }
-}
-
-const handleDeliver = async (order) => {
-  try {
-    const res = await axios.post(`/api/medical/orders/${order.id}/deliver`)
-    if (res.data?.success) {
-      showSuccessToast('开始配送')
-      fetchOrders()
-    } else {
-      showFailToast(res.data?.message || '操作失败')
-    }
-  } catch (err) {
-    showFailToast('操作失败')
-  }
-}
-
-const handleDelivered = async (order) => {
-  try {
-    const res = await axios.post(`/api/medical/orders/${order.id}/delivered`)
-    if (res.data?.success) {
-      showSuccessToast('已送达')
-      fetchOrders()
-    } else {
-      showFailToast(res.data?.message || '操作失败')
-    }
-  } catch (err) {
-    showFailToast('操作失败')
-  }
-}
-
-const handleComplete = async (order) => {
-  try {
-    const res = await axios.post(`/api/medical/orders/${order.id}/complete`)
-    if (res.data?.success) {
-      showSuccessToast('已完成')
-      fetchOrders()
-    } else {
-      showFailToast(res.data?.message || '操作失败')
-    }
-  } catch (err) {
-    showFailToast('操作失败')
-  }
+    await showConfirmDialog({ title: '取消订单', message: '已推送的订单需要物流平台确认取消，未确认前不会显示取消成功。确定继续？' })
+  } catch { return }
+  if (!disposed) await performAction(order, 'cancel', '订单已取消', { reason_type: 'other', reason_detail: '后台管理员取消订单' })
 }
 
 const handleException = (order) => {
@@ -330,22 +340,30 @@ const handleException = (order) => {
   exceptionRemark.value = ''
   exceptionVisible.value = true
 }
+const confirmException = () => performAction({ id: exceptionOrderId.value }, 'exception', '已标记异常', {
+  exception_type: 'OTHER', description: exceptionRemark.value
+})
 
-const confirmException = async () => {
-  try {
-    const res = await axios.post(`/api/medical/orders/${exceptionOrderId.value}/exception`, { remark: exceptionRemark.value })
-    if (res.data?.success) {
-      showSuccessToast('已标记异常')
-      fetchOrders()
-    } else {
-      showFailToast(res.data?.message || '操作失败')
-    }
-  } catch (err) {
-    showFailToast('操作失败')
-  }
+watch(detailVisible, visible => {
+  if (!visible) { detailRequestId++; detailInFlight = 0 }
+})
+const onVisible = () => {
+  if (!document.hidden) { void fetchOrders({ silent: true, preserve: true }); void refreshDetail() }
 }
-
-onMounted(fetchOrders)
+onMounted(() => {
+  void fetchOrders()
+  listTimer = setInterval(() => { void fetchOrders({ silent: true, preserve: true }) }, 60000)
+  detailTimer = setInterval(() => { void refreshDetail() }, 15000)
+  document.addEventListener('visibilitychange', onVisible)
+})
+onBeforeUnmount(() => {
+  disposed = true
+  listRequestId++
+  detailRequestId++
+  clearInterval(listTimer)
+  clearInterval(detailTimer)
+  document.removeEventListener('visibilitychange', onVisible)
+})
 </script>
 
 <style scoped>

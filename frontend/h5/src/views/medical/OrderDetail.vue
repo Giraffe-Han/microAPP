@@ -52,6 +52,8 @@
         <van-cell title="预估送达" :value="formatTime(order.estimated_delivery_time)" />
       </van-cell-group>
 
+      <MedicalLogisticsInfo :order="order" />
+
       <!-- 订单时间线 -->
       <van-cell-group inset title="订单进度">
         <div class="timeline">
@@ -69,7 +71,7 @@
         <!-- 收件人视角：签收确认 -->
         <van-button v-if="order.status === 'delivered' && isReceiver" type="success" block round @click="confirmReceipt">确认签收</van-button>
         <!-- 寄件人视角 -->
-        <van-button v-if="order.status === 'pending' && isSender" type="warning" block round @click="cancelOrder">取消订单</van-button>
+        <van-button v-if="canCancel && isSender" type="warning" block round @click="cancelOrder">取消订单</van-button>
         <van-button v-if="order.status === 'completed' && !order.rating && isSender" type="primary" block round @click="$router.push(`/medical/orders/${order.id}/rate`)">评价配送</van-button>
         <van-button v-if="['completed','cancelled'].includes(order.status) && isSender" plain block round @click="reorder">再次下单</van-button>
       </div>
@@ -83,7 +85,8 @@
 
 <script setup>
 import HomeFloatButton from '@/components/HomeFloatButton.vue'
-import { ref, computed, onMounted } from 'vue'
+import MedicalLogisticsInfo from '@/components/MedicalLogisticsInfo.vue'
+import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { showSuccessToast, showFailToast, showConfirmDialog, showImagePreview } from 'vant'
 import { useMedicalStore } from '@/stores/medical'
@@ -118,8 +121,38 @@ const statusIcon = computed(() => {
   return map[order.value?.status] || 'info-o'
 })
 
-onMounted(async () => {
-  await store.fetchOrderDetail(route.params.id)
+const canCancel = computed(() => ['pending', 'accepted', 'pickup'].includes(order.value?.status) && !order.value?.logistics?.cancel_pending && (!order.value?.logistics?.platform_status || order.value.logistics.platform_status === '待配送'))
+let refreshTimer
+let refreshing = 0
+let refreshSequence = 0
+let disposed = false
+async function refreshOrder(initial = false) {
+  if (refreshing || disposed || document.hidden || (!initial && ['completed', 'cancelled'].includes(order.value?.status))) return
+  const sequence = ++refreshSequence
+  refreshing = sequence
+  try { await store.fetchOrderDetail(route.params.id) }
+  catch (e) { if (!disposed && sequence === refreshSequence && initial) showFailToast(e.response?.data?.message || '获取订单失败') }
+  finally { if (refreshing === sequence) refreshing = 0 }
+}
+const onVisible = () => { if (!document.hidden) void refreshOrder() }
+onMounted(() => {
+  store.currentOrder = null
+  void refreshOrder(true)
+  refreshTimer = setInterval(() => { void refreshOrder() }, 15000)
+  document.addEventListener('visibilitychange', onVisible)
+})
+watch(() => route.params.id, () => {
+  store.detailRequestId++
+  refreshSequence++
+  store.currentOrder = null
+  refreshing = 0
+  void refreshOrder(true)
+})
+onBeforeUnmount(() => {
+  disposed = true
+  clearInterval(refreshTimer)
+  store.detailRequestId++
+  document.removeEventListener('visibilitychange', onVisible)
 })
 
 function formatTime(time) {
@@ -139,7 +172,10 @@ async function cancelOrder() {
       showSuccessToast('已取消')
       await store.fetchOrderDetail(route.params.id)
     }
-  } catch (e) { /* cancelled */ }
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') showFailToast(e.response?.data?.message || '取消未确认，请稍后查看或联系配送联系人')
+    void refreshOrder(true)
+  }
 }
 
 async function reorder() {

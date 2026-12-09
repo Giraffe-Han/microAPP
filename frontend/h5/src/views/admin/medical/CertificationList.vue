@@ -34,7 +34,7 @@
     </div>
 
     <!-- 列表 -->
-    <van-empty v-if="!loading && list.length === 0" description="暂无认证申请" />
+    <van-empty v-if="!loading && list.length === 0" description="暂无身份登记申请" />
 
     <van-cell-group v-for="item in list" :key="item.id" inset style="margin-bottom: 12px; border-radius: 10px;">
       <van-cell :border="false" is-link @click="showDetail(item)">
@@ -47,11 +47,11 @@
         <template #label>
           <div class="cert-info">
             <span>{{ item.phone }}</span>
-            <span>{{ item.organization || '-' }}</span>
+            <span>{{ item.org_name || item.organization || '-' }}</span>
             <span>{{ formatTime(item.created_at) }}</span>
           </div>
-          <div v-if="item.status === 'rejected' && item.reject_reason" class="reject-reason">
-            驳回原因：{{ item.reject_reason }}
+          <div v-if="item.status === 'rejected' && (item.review?.reject_reason || item.reject_reason)" class="reject-reason">
+            驳回原因：{{ (item.review?.reject_reason || item.reject_reason) }}
           </div>
         </template>
       </van-cell>
@@ -69,14 +69,14 @@
     <van-popup v-model:show="detailVisible" position="bottom" :style="{ height: '80%' }" round>
       <div class="detail-popup" v-if="currentItem">
         <div class="detail-header">
-          <h3>认证详情</h3>
+          <h3>身份登记详情</h3>
           <van-tag :type="getStatusType(currentItem.status)" size="large">{{ getStatusLabel(currentItem.status) }}</van-tag>
         </div>
 
         <van-cell-group title="申请人信息" inset>
           <van-cell title="真实姓名" :value="currentItem.real_name" />
           <van-cell title="手机号" :value="currentItem.phone" />
-          <van-cell title="机构类型" :value="currentItem.org_type || '-'" />
+          <van-cell title="机构类型" :value="orgTypeLabels[currentItem.org_type] || currentItem.org_type || '-'" />
           <van-cell title="所属机构" :value="currentItem.org_name || currentItem.organization || '-'" />
           <van-cell title="职务" :value="currentItem.position || '-'" />
           <van-cell title="申请时间" :value="formatTime(currentItem.created_at)" />
@@ -84,19 +84,19 @@
 
         <van-cell-group title="审核信息" inset v-if="currentItem.status !== 'pending'">
           <van-cell title="审核结果" :value="getStatusLabel(currentItem.status)" />
-          <van-cell title="审核时间" :value="formatTime(currentItem.reviewed_at)" />
-          <van-cell v-if="currentItem.reject_reason" title="驳回原因" :value="currentItem.reject_reason" />
+          <van-cell title="审核时间" :value="formatTime(currentItem.review?.reviewed_at || currentItem.reviewed_at)" />
+          <van-cell v-if="(currentItem.review?.reject_reason || currentItem.reject_reason)" title="驳回原因" :value="(currentItem.review?.reject_reason || currentItem.reject_reason)" />
         </van-cell-group>
 
         <div class="detail-actions" v-if="currentItem.status === 'pending'">
-          <van-button type="success" block @click="handleApprove(currentItem); detailVisible = false;">通过认证</van-button>
-          <van-button type="danger" block plain style="margin-top: 10px;" @click="handleReject(currentItem); detailVisible = false;">驳回认证</van-button>
+          <van-button type="success" block @click="handleApprove(currentItem); detailVisible = false;">通过身份登记</van-button>
+          <van-button type="danger" block plain style="margin-top: 10px;" @click="handleReject(currentItem); detailVisible = false;">驳回身份登记</van-button>
         </div>
       </div>
     </van-popup>
 
     <!-- 驳回原因弹窗 -->
-    <van-dialog v-model:show="rejectVisible" title="驳回认证" show-cancel-button @confirm="confirmReject">
+    <van-dialog v-model:show="rejectVisible" title="驳回身份登记" show-cancel-button @confirm="confirmReject">
       <van-field v-model="rejectReason" type="textarea" rows="3" placeholder="请输入驳回原因（将展示给用户）" style="margin: 16px;" :rules="[{ required: true, message: '请填写驳回原因' }]" />
     </van-dialog>
 
@@ -104,7 +104,7 @@
     <van-popup v-model:show="importVisible" position="bottom" :style="{ height: '80%' }" round>
       <div class="import-popup">
         <div class="import-header">
-          <h3>批量导入认证人员</h3>
+          <h3>批量导入身份登记人员</h3>
         </div>
 
         <div class="import-tips">
@@ -160,6 +160,7 @@ const statusOptions = [
   { text: '已驳回', value: 'rejected' }
 ]
 
+const orgTypeLabels = { hospital: '医院', lab: '检验中心', pharmacy: '药房', other: '其他' }
 const statusMap = { pending: '待审核', approved: '已通过', rejected: '已驳回' }
 const statusTypeMap = { pending: 'warning', approved: 'success', rejected: 'danger' }
 
@@ -206,7 +207,7 @@ const downloadTemplate = () => {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = '认证人员导入模板.csv'
+  a.download = '身份登记人员导入模板.csv'
   document.body.appendChild(a)
   a.click()
   document.body.removeChild(a)
@@ -318,7 +319,7 @@ const fetchList = async () => {
       computeStats()
     }
   } catch (err) {
-    showFailToast('获取认证列表失败')
+    showFailToast('获取身份登记列表失败')
   } finally {
     loading.value = false
   }
@@ -343,7 +344,7 @@ const handleApprove = async (item) => {
   try {
     const res = await axios.post(`/api/medical/certifications/${item.id}/approve`)
     if (res.data?.success) {
-      showSuccessToast('已通过认证')
+      showSuccessToast('已通过身份登记')
       fetchList()
     } else {
       showFailToast(res.data?.message || '操作失败')

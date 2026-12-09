@@ -128,6 +128,7 @@ import { showSuccessToast, showFailToast } from 'vant'
 import axios, { authStorage } from '@/utils/http'
 import { smartBack } from '@/utils/miniprogram'
 import { canAccessAdmin } from '@/utils/permission'
+import { authPageLocation, afterLoginLocation, getReturnTarget, rememberReturnTarget, clearReturnTarget } from '@/utils/authNavigation'
 
 const router = useRouter()
 const route = useRoute()
@@ -186,11 +187,12 @@ const loadCaptcha = async () => {
 }
 
 const goHome = () => {
+  clearReturnTarget()
   router.replace('/home')
 }
 
 const goRegister = () => {
-  router.push('/register')
+  router.push(authPageLocation('/register', route.query))
 }
 
 // 账号密码登录
@@ -215,19 +217,8 @@ const onPasswordLogin = async (values) => {
     authStorage.setTokens(res.data.accessToken, res.data.refreshToken)
     showSuccessToast('登录成功')
     
-    // 管理员重置密码、或密码不符合现行规则时，强制用户先设置自己的新密码
-    if (res.data.user?.mustChangePassword) {
-      router.replace('/change-password?forced=1')
-      return
-    }
-
-    // 根据用户角色跳转
     const user = res.data.user
-    if (canAccessAdmin(user)) {
-      router.push('/admin')
-    } else {
-      router.push('/home')
-    }
+    router.replace(afterLoginLocation(route.query, user, canAccessAdmin(user) ? '/admin' : '/home'))
   } catch (error) {
     console.error(error)
     showFailToast(error?.response?.data?.message || error?.message || '登录失败')
@@ -247,7 +238,7 @@ const onWechatLogin = async () => {
   try {
     const res = await axios.get('/api/auth/wechat-oauth-url', {
       params: {
-        redirectUrl: window.location.origin + '/home'
+        redirectUrl: window.location.origin + (rememberReturnTarget(getReturnTarget(route.query)) || '/home')
       }
     })
     
@@ -283,12 +274,7 @@ const handleWechatCallback = () => {
       
       showSuccessToast('微信授权登录成功')
       
-      // 根据用户角色跳转
-      if (canAccessAdmin(user)) {
-        router.push('/admin')
-      } else {
-        router.push('/home')
-      }
+      router.replace(afterLoginLocation(route.query, user, canAccessAdmin(user) ? '/admin' : '/home'))
     } catch (error) {
       console.error('解析微信登录数据失败:', error)
       showFailToast('微信授权登录失败，请重试')
@@ -313,7 +299,7 @@ const ssoLogin = async (code) => {
     localStorage.setItem('user', JSON.stringify(res.data.user))
     authStorage.setTokens(res.data.accessToken, res.data.refreshToken)
     showSuccessToast('登录成功')
-    router.push('/home')
+    router.replace(afterLoginLocation(route.query, res.data.user, canAccessAdmin(res.data.user) ? '/admin' : '/home'))
   } catch (error) {
     console.error(error)
     throw error

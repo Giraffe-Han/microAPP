@@ -1,22 +1,24 @@
 <template>
   <div class="certification-status-page">
       <HomeFloatButton />
-    <van-nav-bar title="认证状态" left-arrow @click-left="onBack" fixed placeholder />
+    <van-nav-bar title="身份登记状态" left-arrow @click-left="onBack" fixed placeholder>
+      <template #right><button type="button" class="workbench-link" @click="router.replace('/medical')">配送首页</button></template>
+    </van-nav-bar>
 
     <div class="status-container" v-if="!loading">
-      <!-- 未认证 -->
+      <!-- 尚未登记 -->
       <div v-if="!certification || certification.status === 'none'" class="status-card">
         <van-icon name="info-o" size="60" color="#999" />
-        <p class="status-text">您尚未提交认证</p>
+        <p class="status-text">您尚未提交身份登记</p>
         <p class="status-desc">医疗配送需通过身份登记后方可使用</p>
-        <van-button type="primary" round @click="$router.push('/medical/certification')">立即认证</van-button>
+        <van-button type="primary" round @click="$router.push('/medical/certification')">立即登记</van-button>
       </div>
 
       <!-- 待审核 -->
       <div v-else-if="certification.status === 'pending'" class="status-card">
         <van-icon name="clock-o" size="60" color="#faad14" />
         <p class="status-text pending">审核中</p>
-        <p class="status-desc">您的认证申请已提交，预计24小时内完成审核</p>
+        <p class="status-desc">单位人员信息已提交，请等待人工审核；无需提交身份证或人脸信息</p>
         <div class="info-list">
           <p><span>姓名：</span>{{ certification.real_name }}</p>
           <p><span>手机：</span>{{ certification.phone }}</p>
@@ -28,7 +30,7 @@
       <!-- 已通过 -->
       <div v-else-if="certification.status === 'approved'" class="status-card">
         <van-icon name="checked" size="60" color="#52c41a" />
-        <p class="status-text approved">认证已通过</p>
+        <p class="status-text approved">身份登记已通过</p>
         <p class="status-desc">您已完成身份登记，可正常使用医疗配送服务</p>
         <div class="info-list">
           <p><span>姓名：</span>{{ certification.real_name }}</p>
@@ -45,7 +47,7 @@
       <!-- 已驳回 -->
       <div v-else-if="certification.status === 'rejected'" class="status-card">
         <van-icon name="close" size="60" color="#ff4d4f" />
-        <p class="status-text rejected">认证未通过</p>
+        <p class="status-text rejected">身份登记未通过</p>
         <p class="status-desc">驳回原因：{{ certification.review?.reject_reason || '未知' }}</p>
         <van-button type="primary" round @click="$router.push('/medical/certification')">重新提交</van-button>
       </div>
@@ -75,7 +77,7 @@ onMounted(async () => {
     await store.fetchCertificationStatus()
     certification.value = store.certification
   } catch (e) {
-    console.error('获取认证状态异常:', e)
+    console.error('获取身份登记状态异常:', e)
     certification.value = null
   } finally {
     loading.value = false
@@ -89,6 +91,7 @@ function formatTime(time) {
 </script>
 
 <style scoped>
+.workbench-link { background: transparent; border: 0; font-size: 12px; color: var(--accent-color); padding: 8px 0; cursor: pointer; }
 .certification-status-page {
   min-height: 100vh;
   background: #f5f5f5;

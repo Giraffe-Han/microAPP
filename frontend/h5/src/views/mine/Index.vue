@@ -201,7 +201,8 @@ const handleLogout = () => {
     message: '确定要退出登录吗？',
   })
     .then(() => {
-      axios.post('/api/auth/logout').catch(() => {})
+      const token = authStorage.getAccessToken()
+      axios.post('/api/auth/logout', {}, { headers: { Authorization: `Bearer ${token}` } }).catch(() => {})
       localStorage.removeItem('user')
       authStorage.clearTokens()
       user.value = null

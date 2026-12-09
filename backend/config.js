@@ -36,6 +36,11 @@ function resolveJwtSecret() {
 
 const jwtSecret = resolveJwtSecret();
 
+function finiteNumber(value, fallback, min, max = Number.MAX_SAFE_INTEGER) {
+  const number = Number(value);
+  return Number.isFinite(number) && value !== undefined && value !== '' ? Math.max(min, Math.min(max, number)) : fallback;
+}
+
 // 从环境变量读取配置,提供安全的默认值
 const config = {
   // JWT 配置
@@ -109,6 +114,18 @@ const config = {
     }
   },
 
+  // 物流对接默认关闭；来源标识由双方约定，不使用示例标识。
+  logistics: {
+    enabled: process.env.LOGISTICS_ENABLED === '1',
+    baseUrl: process.env.LOGISTICS_BASE_URL || '',
+    sourceSystem: (process.env.LOGISTICS_SOURCE_SYSTEM || '').trim(),
+    timeoutMs: finiteNumber(process.env.LOGISTICS_TIMEOUT_MS, 5000, 1000, 15000),
+    pollIntervalMs: finiteNumber(process.env.LOGISTICS_POLL_INTERVAL_MS, 60000, 10000, 2147483647),
+    autoCompleteHours: finiteNumber(process.env.MEDICAL_AUTO_COMPLETE_HOURS, 24, 1),
+    contactName: process.env.LOGISTICS_CONTACT_NAME || '',
+    contactPhone: process.env.LOGISTICS_CONTACT_PHONE || ''
+  },
+
   // 文件上传配置
   upload: {
     dir: process.env.UPLOAD_DIR || './uploads',
@@ -148,6 +165,14 @@ function validateConfig() {
 
   if (!config.wechat.mpAppId || !config.wechat.mpAppSecret) {
     warnings.push('WARNING: WeChat MP credentials not configured. WeChat MP OAuth will not work.');
+  }
+
+  if (config.logistics.enabled) {
+    let url;
+    try { url = new URL(config.logistics.baseUrl); } catch { throw new Error('启用物流对接时必须配置 LOGISTICS_BASE_URL'); }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('物流地址必须为不含凭据和查询参数的 HTTP/HTTPS 地址');
+    if (!config.logistics.sourceSystem.trim()) throw new Error('启用物流对接时必须配置 LOGISTICS_SOURCE_SYSTEM');
+    if (url.protocol === 'http:') warnings.push('物流接口使用 HTTP 无鉴权，仅适合受控联调；上线前需确认 HTTPS 和鉴权。');
   }
 
   if (config.server.env === 'production') {

@@ -2,6 +2,7 @@ import { createRouter, createWebHistory } from 'vue-router'
 import { showFailToast } from 'vant'
 import axios, { authStorage } from '@/utils/http'
 import { hasPermissionInfo, canAccessAdmin, canAccessAdminPath, firstAdminPath } from '@/utils/permission'
+import { safeReturnTarget, getReturnTarget, rememberReturnTarget, loginLocation, afterLoginLocation } from '@/utils/authNavigation'
 
 const routes = [
   {
@@ -116,16 +117,22 @@ const routes = [
   },
   // 医疗配送模块路由
   {
+    path: '/medical',
+    name: 'MedicalWorkbench',
+    component: () => import('@/views/medical/Index.vue'),
+    meta: { title: '医疗配送' }
+  },
+  {
     path: '/medical/certification',
     name: 'MedicalCertification',
     component: () => import('@/views/medical/Certification.vue'),
-    meta: { title: '寄件人认证' }
+    meta: { title: '医疗配送身份登记' }
   },
   {
     path: '/medical/certification/status',
     name: 'MedicalCertificationStatus',
     component: () => import('@/views/medical/CertificationStatus.vue'),
-    meta: { title: '认证状态' }
+    meta: { title: '身份登记状态' }
   },
   {
     path: '/medical/order/create',
@@ -246,7 +253,7 @@ const routes = [
         path: 'medical/certifications',
         name: 'AdminMedicalCertifications',
         component: () => import('@/views/admin/medical/CertificationList.vue'),
-        meta: { title: '认证审核' }
+        meta: { title: '身份登记审核' }
       },
       {
         path: 'medical/pads',
@@ -277,6 +284,10 @@ const router = createRouter({
 
 router.beforeEach(async (to, from, next) => {
   document.title = to.meta.title || '低空综合服务平台'
+  if (to.path === '/login' || to.path === '/register') {
+    const target = getReturnTarget(to.query) || (/^\/medical(?:\/|$)/.test(from.path) ? safeReturnTarget(from.fullPath) : '')
+    if (target) rememberReturnTarget(target)
+  }
 
   // 处理微信OAuth回调（可能落在任意页面）
   const wechatAuth = to.query.wechat_auth
@@ -288,10 +299,9 @@ router.beforeEach(async (to, from, next) => {
       const tokens = JSON.parse(atob(tokensData))
       localStorage.setItem('user', JSON.stringify(user))
       authStorage.setTokens(tokens.accessToken, tokens.refreshToken)
-      // 清除URL中的认证参数，跳转到目标页面
-      const { wechat_auth: _w, user: _u, tokens: _t, ...rest } = to.query
-      const targetPath = canAccessAdmin(user) ? '/admin' : to.path
-      next({ path: targetPath, query: rest, replace: true })
+      const fallback = canAccessAdmin(user) ? '/admin' : '/home'
+      const target = (to.path !== '/home' ? safeReturnTarget(to.fullPath) : '') || getReturnTarget(to.query) || fallback
+      next(afterLoginLocation({ redirect: target }, user, fallback))
       return
     } catch (e) {
       console.error('解析微信登录数据失败:', e)
@@ -312,16 +322,29 @@ router.beforeEach(async (to, from, next) => {
         localStorage.setItem('user', JSON.stringify(res.data.user))
         authStorage.setTokens(res.data.accessToken, res.data.refreshToken)
         sessionStorage.setItem('ssoAuthcode', authcode)
-        const { authcode: _ignored, jyauthcode: _ignored2, ...rest } = to.query
-        next({ path: to.path, query: rest, replace: true })
+        const user = res.data.user
+        const fallback = canAccessAdmin(user) ? '/admin' : '/home'
+        const target = (to.path !== '/home' ? safeReturnTarget(to.fullPath) : '') || getReturnTarget(to.query) || fallback
+        next(afterLoginLocation({ redirect: target }, user, fallback))
         return
       } catch (error) {
         console.error(error)
         showFailToast(error?.message || '授权登录失败')
-        next('/login')
+        next(loginLocation(to.fullPath))
         return
       }
     }
+  }
+
+  // 登录返回目标不能绕过强制改密。
+  if (authStorage.getAccessToken() && !['/login', '/register', '/change-password'].includes(to.path) && !to.path.startsWith('/agreement/')) {
+    try {
+      const user = JSON.parse(localStorage.getItem('user') || 'null')
+      if (user?.mustChangePassword) {
+        next(afterLoginLocation({ redirect: safeReturnTarget(to.fullPath) || getReturnTarget() || '/home' }, user))
+        return
+      }
+    } catch { /* 无有效用户缓存，由原权限守卫处理 */ }
   }
 
   // Medical module route protection - require login
@@ -329,7 +352,7 @@ router.beforeEach(async (to, from, next) => {
     const accessToken = authStorage.getAccessToken()
     if (!accessToken) {
       showFailToast('请先登录后再使用医疗配送功能')
-      next('/login')
+      next(loginLocation(to.fullPath))
       return
     }
   }
@@ -339,7 +362,7 @@ router.beforeEach(async (to, from, next) => {
     const accessToken = authStorage.getAccessToken()
     const userStr = localStorage.getItem('user')
     if (!accessToken && !userStr) {
-      next('/login')
+      next(loginLocation(to.fullPath))
       return
     }
     let user = null
@@ -363,12 +386,12 @@ router.beforeEach(async (to, from, next) => {
       }
     }
     if (!user) {
-      next('/login')
+      next(loginLocation(to.fullPath))
       return
     }
     if (!canAccessAdmin(user)) {
       showFailToast('无管理权限，请使用管理员账号登录')
-      next('/login')
+      next(loginLocation(to.fullPath))
       return
     }
     if (!canAccessAdminPath(user, to.path)) {

@@ -1,4 +1,6 @@
 import axios from 'axios'
+import { redirectExpiredLogin, clearReturnTarget } from './authNavigation'
+import { clearMedicalDraft } from './medicalDraft'
 
 const ACCESS_TOKEN_KEY = 'accessToken'
 const REFRESH_TOKEN_KEY = 'refreshToken'
@@ -38,9 +40,7 @@ axios.interceptors.response.use(
       localStorage.removeItem(ACCESS_TOKEN_KEY)
       localStorage.removeItem(REFRESH_TOKEN_KEY)
       localStorage.removeItem('user')
-      if (window.location.pathname.startsWith('/medical') || window.location.pathname.startsWith('/admin')) {
-        window.location.href = '/login'
-      }
+      redirectExpiredLogin()
       return Promise.reject(error)
     }
 
@@ -53,9 +53,7 @@ axios.interceptors.response.use(
     if (!refreshToken) {
       localStorage.removeItem(ACCESS_TOKEN_KEY)
       localStorage.removeItem('user')
-      if (window.location.pathname.startsWith('/medical')) {
-        window.location.href = '/login'
-      }
+      redirectExpiredLogin()
       return Promise.reject(error)
     }
 
@@ -87,9 +85,7 @@ axios.interceptors.response.use(
       localStorage.removeItem(ACCESS_TOKEN_KEY)
       localStorage.removeItem(REFRESH_TOKEN_KEY)
       localStorage.removeItem('user')
-      if (window.location.pathname.startsWith('/medical') || window.location.pathname.startsWith('/admin')) {
-        window.location.href = '/login'
-      }
+      redirectExpiredLogin()
       return Promise.reject(refreshError)
     } finally {
       isRefreshing = false
@@ -109,6 +105,8 @@ export const authStorage = {
     if (refreshToken) localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken)
   },
   clearTokens() {
+    clearMedicalDraft()
+    clearReturnTarget()
     localStorage.removeItem(ACCESS_TOKEN_KEY)
     localStorage.removeItem(REFRESH_TOKEN_KEY)
   }

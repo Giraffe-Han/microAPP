@@ -14,6 +14,7 @@ const { randomUUID } = require('crypto');
 const axios = require('axios');
 const { queryMemberByAuthCode } = require('./platformAuth');
 const { config, validateConfig, printConfig } = require('./config');
+const { normalizeAuthRedirect, authCallbackUrl } = require('./authRedirect');
 const { logger } = require('./logger');
 const { sanitizeBody } = require('./middleware/validation');
 const {
@@ -41,7 +42,7 @@ const { createCaptcha, verifyCaptcha, renderCaptchaImage } = require('./captcha'
 const { validatePassword } = require('./passwordPolicy');
 const { SmsScene, sendSmsCode, verifySmsCode } = require('./smsCode');
 const adminRouter = require('./routes/admin');
-const { router: medicalRouter, startTimeoutChecker } = require('./routes/medical');
+const { router: medicalRouter, startTimeoutChecker, stopMedicalTasks } = require('./routes/medical');
 
 const app = express();
 const PORT = config.server.port;
@@ -985,7 +986,7 @@ app.get('/api/auth/wechat-entry', (req, res) => {
     }
 
     const callbackUrl = `${config.server.baseUrl}/api/auth/wechat-oauth/callback`;
-    const state = redirect || '/home';
+    const state = normalizeAuthRedirect(redirect, config.server.frontendUrl) || '/home';
     const authUrl = `https://open.weixin.qq.com/connect/oauth2/authorize?appid=${WX_MP_APPID}&redirect_uri=${encodeURIComponent(callbackUrl)}&response_type=code&scope=snsapi_userinfo&state=${encodeURIComponent(state)}#wechat_redirect`;
 
     res.redirect(authUrl);
@@ -1003,7 +1004,7 @@ app.get('/api/auth/wechat-oauth-url', (req, res) => {
     }
 
     const redirectUri = encodeURIComponent(`${config.server.baseUrl}/api/auth/wechat-oauth/callback`);
-    const state = redirectUrl || 'home';
+    const state = normalizeAuthRedirect(redirectUrl, config.server.frontendUrl) || '/home';
     const authUrl = `https://open.weixin.qq.com/connect/oauth2/authorize?appid=${WX_MP_APPID}&redirect_uri=${redirectUri}&response_type=code&scope=snsapi_userinfo&state=${encodeURIComponent(state)}#wechat_redirect`;
 
     res.json({ success: true, authUrl });
@@ -1084,22 +1085,14 @@ app.get('/api/auth/wechat-oauth/callback', async (req, res) => {
         await writeUsersDB(updatedUsers);
 
         // 5. 重定向到前端页面，携带token和用户信息
-        const decodedState = decodeURIComponent(state || '');
-        const redirectPath = decodedState && decodedState !== 'home' ? decodedState : '/home';
+        // Express 已解码 query，不再次 decode；回调也必须重新检查同源。
+        const redirectPath = normalizeAuthRedirect(state, config.server.frontendUrl) || '/home';
         const userData = Buffer.from(JSON.stringify(sanitizeUser(user))).toString('base64');
         const tokenDataEncoded = Buffer.from(JSON.stringify(tokens)).toString('base64');
 
-        // 判断前端URL是否已包含完整路径
-        let finalRedirectUrl;
-        if (redirectPath.startsWith('http')) {
-            const url = new URL(redirectPath);
-            url.searchParams.set('wechat_auth', '1');
-            url.searchParams.set('user', userData);
-            url.searchParams.set('tokens', tokenDataEncoded);
-            finalRedirectUrl = url.toString();
-        } else {
-            finalRedirectUrl = `${config.server.frontendUrl}${redirectPath.startsWith('/') ? '' : '/'}${redirectPath}?wechat_auth=1&user=${userData}&tokens=${tokenDataEncoded}`;
-        }
+        const finalRedirectUrl = authCallbackUrl(config.server.frontendUrl, redirectPath, {
+            wechat_auth: '1', user: userData, tokens: tokenDataEncoded
+        });
 
         res.redirect(finalRedirectUrl);
     } catch (err) {
@@ -1915,11 +1908,19 @@ async function bootstrap() {
     startTimeoutChecker();
 
     // 启动服务器
-    app.listen(PORT, () => {
+    const server = app.listen(PORT, () => {
         logger.info(`Server is running on http://localhost:${PORT}`);
         logger.info(`Environment: ${config.server.env}`);
         logger.info(`Database: ${config.database.usePostgres ? 'PostgreSQL' : 'JSON File'}`);
     });
+    server.on('close', stopMedicalTasks);
+    const shutdown = () => {
+        stopMedicalTasks();
+        server.close(() => process.exit(0));
+        setTimeout(() => process.exit(0), 30000).unref();
+    };
+    process.once('SIGTERM', shutdown);
+    process.once('SIGINT', shutdown);
 }
 
 bootstrap().catch(err => {

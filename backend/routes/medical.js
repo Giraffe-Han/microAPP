@@ -6,7 +6,7 @@ const express = require('express');
 const { randomUUID } = require('crypto');
 const { logger } = require('../logger');
 const {
-  readMedicalOrdersDB, writeMedicalOrdersDB,
+  readMedicalOrdersDB, mutateMedicalOrdersDB,
   readMedicalCertificationsDB, writeMedicalCertificationsDB,
   readMedicalPadsDB, writeMedicalPadsDB,
   readMedicalContactsDB, writeMedicalContactsDB,
@@ -16,6 +16,33 @@ const {
 const { authRequired, permissionRequired } = require('../middleware/auth');
 const { hasPermission } = require('../permissions');
 const { asyncHandler } = require('../middleware/error');
+const { config } = require('../config');
+const { createLogisticsService, prepareLogistics, publicOrder, completeOverdueOrders, businessError } = require('../medicalLogistics');
+const logisticsService = createLogisticsService({
+  options: config.logistics, readOrders: readMedicalOrdersDB,
+  mutateOrders: mutateMedicalOrdersDB, http: require('axios'), log: logger,
+  onTransition: notifyOrderStatus
+});
+
+function findOrder(orders, id) {
+  const order = orders.find(o => o.id === id);
+  if (!order) throw businessError('订单不存在', 404);
+  return order;
+}
+
+function mutateOrder(id, change) {
+  return mutateMedicalOrdersDB(orders => {
+    const order = findOrder(orders, id);
+    change(order);
+    return order;
+  });
+}
+
+function requireManualDelivery(order) {
+  if (order.logistics) throw businessError('该订单由物流平台同步配送进度，请联系配送联系人');
+}
+
+function orderView(order) { return publicOrder(order, config.logistics); }
 
 const router = express.Router();
 const medicalManage = permissionRequired('medical:manage');
@@ -25,16 +52,13 @@ const medicalManage = permissionRequired('medical:manage');
 /**
  * 生成订单号: DK + 年月日 + 4位自增序号
  */
-async function generateOrderNo() {
-  const now = new Date();
-  const dateStr = now.getFullYear().toString() +
-    String(now.getMonth() + 1).padStart(2, '0') +
-    String(now.getDate()).padStart(2, '0');
+function generateOrderNo(orders) {
+  const dateStr = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10).replace(/-/g, '');
   const prefix = 'DK' + dateStr;
-
-  const orders = await readMedicalOrdersDB();
-  const todayOrders = orders.filter(o => o.order_no && o.order_no.startsWith(prefix));
-  const seq = todayOrders.length + 1;
+  const seq = orders.reduce((max, order) => {
+    const number = order.order_no || '';
+    return number.startsWith(prefix) ? Math.max(max, Number(number.slice(prefix.length)) || 0) : max;
+  }, 0) + 1;
   return prefix + String(seq).padStart(4, '0');
 }
 
@@ -87,6 +111,17 @@ async function sendSmsNotification(phone, templateKey, params, orderId) {
     created_at: new Date().toISOString()
   });
   await writeMedicalSmsLogsDB(logs);
+}
+
+// 状态已持久化后再通知；模拟通知失败不能把成功操作返回为失败。
+async function notifyOrderStatus(order, phones = [order.sender.phone, order.receiver.phone]) {
+  const template = { pending: 'order_created', accepted: 'order_accepted', delivering: 'order_delivering', delivered: 'order_delivered', completed: 'order_completed', cancelled: 'order_cancelled', exception: 'order_exception' }[order.status];
+  if (!template) return;
+  try {
+    for (const phone of phones) {
+      await sendSmsNotification(phone, template, { orderNo: order.order_no, padName: order.route.arrival_name }, order.id);
+    }
+  } catch { logger.warn('医疗订单模拟通知未完成', { orderId: order.id }); }
 }
 
 // ==================== 起降场管理 ====================
@@ -632,7 +667,6 @@ router.post('/orders', authRequired, asyncHandler(async (req, res) => {
   const tempReqs = temp_requirements || [];
   const estimate = calculateEstimate(distanceKm, urgency);
 
-  const orderNo = await generateOrderNo();
   const now = new Date().toISOString();
   const estimatedDeliveryTime = new Date(Date.now() + estimate.estimatedMinutes * 60000).toISOString();
 
@@ -643,7 +677,7 @@ router.post('/orders', authRequired, asyncHandler(async (req, res) => {
 
   const newOrder = {
     id: randomUUID(),
-    order_no: orderNo,
+    order_no: null,
     sender: {
       user_id: req.user.id,
       name: sender_name,
@@ -698,13 +732,14 @@ router.post('/orders', authRequired, asyncHandler(async (req, res) => {
     updated_at: now
   };
 
-  const orders = await readMedicalOrdersDB();
-  orders.push(newOrder);
-  await writeMedicalOrdersDB(orders);
+  const orderNo = await mutateMedicalOrdersDB(orders => {
+    newOrder.order_no = generateOrderNo(orders);
+    orders.push(newOrder);
+    return newOrder.order_no;
+  });
 
   // 发送通知
-  await sendSmsNotification(sender_phone, 'order_created', { orderNo }, newOrder.id);
-  await sendSmsNotification(receiver_phone, 'order_created', { orderNo }, newOrder.id);
+  await notifyOrderStatus(newOrder);
 
   logger.info('医疗配送订单已创建', { orderId: newOrder.id, orderNo });
   res.json({ success: true, data: { id: newOrder.id, order_no: orderNo } });
@@ -725,7 +760,7 @@ router.get('/orders/my', authRequired, asyncHandler(async (req, res) => {
 
   const total = orders.length;
   const start = (parseInt(page) - 1) * parseInt(limit);
-  const paginated = orders.slice(start, start + parseInt(limit));
+  const paginated = orders.slice(start, start + parseInt(limit)).map(orderView);
 
   res.json({ success: true, data: paginated, total, page: parseInt(page), limit: parseInt(limit) });
 }));
@@ -754,56 +789,31 @@ router.get('/orders/received', authRequired, asyncHandler(async (req, res) => {
 
   const total = orders.length;
   const start = (parseInt(page) - 1) * parseInt(limit);
-  const paginated = orders.slice(start, start + parseInt(limit));
+  const paginated = orders.slice(start, start + parseInt(limit)).map(orderView);
 
   res.json({ success: true, data: paginated, total, page: parseInt(page), limit: parseInt(limit) });
 }));
 
-// C端：收件人签收确认
+// C端：收件人签收确认，重新在原子变更内核对权限和状态。
 router.post('/orders/:id/confirm-receipt', authRequired, asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const orders = await readMedicalOrdersDB();
-  const index = orders.findIndex(o => o.id === id);
-
-  if (index === -1) {
-    return res.status(404).json({ success: false, message: '订单不存在' });
-  }
-
-  const order = orders[index];
-
-  // 校验是否是收件人
   const certs = await readMedicalCertificationsDB();
   const myCert = certs.find(c => c.user_id === req.user.id && c.status === 'approved');
-  const myPhone = myCert ? myCert.phone : null;
-  const isReceiver = order.receiver?.user_id === req.user.id || (myPhone && order.receiver?.phone === myPhone);
-
-  if (!isReceiver) {
-    return res.status(403).json({ success: false, message: '只有收件人才能确认签收' });
-  }
-
-  // 只有“已送达”状态可以签收
-  if (order.status !== 'delivered') {
-    return res.status(400).json({ success: false, message: '订单当前状态不可签收' });
-  }
-
-  const now = new Date().toISOString();
-  orders[index].status = 'completed';
-  orders[index].status_label = '已签收';
-  orders[index].receipt_info = {
-    confirmed_by: req.user.id,
-    confirmed_at: now,
-    confirm_method: 'manual'
-  };
-  orders[index].operator.completed_at = now;
-  orders[index].timeline.push({ status: 'completed', label: '收件人已签收', time: now, operator: req.user.id });
-  orders[index].updated_at = now;
-
-  await writeMedicalOrdersDB(orders);
-
-  // 通知寄件人
-  await sendSmsNotification(order.sender.phone, 'order_completed', { orderNo: order.order_no }, id);
-
-  logger.info('收件人确认签收', { orderId: id, receiverId: req.user.id });
+  const order = await mutateOrder(id, order => {
+    const isReceiver = order.receiver?.user_id === req.user.id || (myCert?.phone && order.receiver?.phone === myCert.phone);
+    if (!isReceiver) throw businessError('只有收件人才能确认签收', 403);
+    if (order.status !== 'delivered') throw businessError('订单当前状态不可签收', 400);
+    const now = new Date().toISOString();
+    order.status = 'completed';
+    order.status_label = '已完成';
+    order.receipt_info = { confirmed_by: req.user.id, confirmed_at: now, confirm_method: 'manual' };
+    order.completion_info = { method: 'receiver', completed_at: now };
+    order.operator.completed_at = now;
+    order.operator.completed_by = req.user.id;
+    order.timeline.push({ status: 'completed', label: '收件人已签收，订单完成', time: now, operator: req.user.id });
+    order.updated_at = now;
+  });
+  await notifyOrderStatus(order, [order.sender.phone]);
   res.json({ success: true, message: '签收成功' });
 }));
 
@@ -822,78 +832,25 @@ router.get('/orders/:id', authRequired, asyncHandler(async (req, res) => {
     return res.status(403).json({ success: false, message: '无权查看此订单' });
   }
 
-  res.json({ success: true, data: order });
+  res.json({ success: true, data: orderView(order) });
 }));
 
-// 取消订单
+// 取消以物流平台最终响应为准，网络不确定时保留待核对任务。
 router.post('/orders/:id/cancel', authRequired, asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { reason_type, reason_detail } = req.body;
   const isAdmin = hasPermission(req.user, 'medical:manage');
-
-  const orders = await readMedicalOrdersDB();
-  const index = orders.findIndex(o => o.id === id);
-
-  if (index === -1) {
-    return res.status(404).json({ success: false, message: '订单不存在' });
-  }
-
-  const order = orders[index];
-
-  // 权限检查
-  if (!isAdmin && order.sender.user_id !== req.user.id) {
-    return res.status(403).json({ success: false, message: '无权操作此订单' });
-  }
-
-  // 取消规则
-  if (!isAdmin) {
-    if (order.status === 'pending') {
-      // 用户可自由取消
-    } else if (order.status === 'accepted') {
-      // 接单后10分钟内可取消
-      const acceptedAt = new Date(order.operator.accepted_at).getTime();
-      if (Date.now() - acceptedAt > 10 * 60 * 1000) {
-        return res.status(400).json({ success: false, message: '接单超过10分钟，请联系管理员取消' });
-      }
-    } else {
-      return res.status(400).json({ success: false, message: '当前状态不允许取消' });
-    }
-  } else {
-    // 管理端：配送中仅异常可取消
-    if (order.status === 'delivering' && order.status !== 'exception') {
-      // 管理端可以强制取消配送中的
-    }
-  }
-
-  const reasonLabels = {
-    not_needed: '不需要了',
-    info_error: '信息填写错误，重新下单',
-    wait_too_long: '等待时间过长',
-    other_delivery: '找到其他配送方式',
-    other: '其他原因'
-  };
-
-  const now = new Date().toISOString();
-  orders[index].status = 'cancelled';
-  orders[index].status_label = '已取消';
-  orders[index].cancel_info = {
+  const order = findOrder(await readMedicalOrdersDB(), id);
+  if (!isAdmin && order.sender.user_id !== req.user.id) throw businessError('无权操作此订单', 403);
+  if (!['pending', 'accepted', 'pickup', 'cancelled'].includes(order.status)) throw businessError('当前状态不可取消，请联系配送联系人');
+  const labels = { not_needed: '不需要了', info_error: '信息填写错误，重新下单', wait_too_long: '等待时间过长', other_delivery: '找到其他配送方式', other: '其他原因' };
+  const result = await logisticsService.cancel(id, {
     cancelled_by: isAdmin ? 'admin' : 'user',
-    cancelled_at: now,
-    reason_type: reason_type || 'other',
-    reason_label: reasonLabels[reason_type] || '其他原因',
-    reason_detail: reason_detail || '',
-    cancel_stage: order.status
-  };
-  orders[index].timeline.push({ status: 'cancelled', label: '已取消', time: now, operator: req.user.id });
-  orders[index].updated_at = now;
-
-  await writeMedicalOrdersDB(orders);
-
-  // 通知双方
-  await sendSmsNotification(order.sender.phone, 'order_cancelled', { orderNo: order.order_no }, order.id);
-  await sendSmsNotification(order.receiver.phone, 'order_cancelled', { orderNo: order.order_no }, order.id);
-
-  res.json({ success: true, message: '订单已取消' });
+    reason_type: reason_type || 'other', reason_label: labels[reason_type] || '其他原因',
+    reason_detail: typeof reason_detail === 'string' ? reason_detail : ''
+  });
+  if (!result.success) throw businessError('当前状态不可取消，请联系配送联系人');
+  res.json({ success: true, message: '订单已取消', data: result.data });
 }));
 
 // 再次下单（获取复制数据）
@@ -948,7 +905,7 @@ router.get('/orders', authRequired, medicalManage, asyncHandler(async (req, res)
 
   const total = orders.length;
   const start = (parseInt(page) - 1) * parseInt(limit);
-  const paginated = orders.slice(start, start + parseInt(limit));
+  const paginated = orders.slice(start, start + parseInt(limit)).map(orderView);
 
   // 统计待接单数量
   const allOrders = await readMedicalOrdersDB();
@@ -957,160 +914,84 @@ router.get('/orders', authRequired, medicalManage, asyncHandler(async (req, res)
   res.json({ success: true, data: paginated, total, page: parseInt(page), limit: parseInt(limit), pendingCount });
 }));
 
-// 管理端：接单
+// 后台确认：先保存待推送任务，再发请求；失败不撤销已确认的订单。
 router.post('/orders/:id/accept', authRequired, medicalManage, asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const orders = await readMedicalOrdersDB();
-  const index = orders.findIndex(o => o.id === id);
-
-  if (index === -1) return res.status(404).json({ success: false, message: '订单不存在' });
-  if (orders[index].status !== 'pending') return res.status(400).json({ success: false, message: '订单不在待接单状态' });
-
-  const now = new Date().toISOString();
-  orders[index].status = 'accepted';
-  orders[index].status_label = '已接单';
-  orders[index].operator.accepted_by = req.user.id;
-  orders[index].operator.accepted_at = now;
-  orders[index].timeline.push({ status: 'accepted', label: '已接单', time: now, operator: req.user.id });
-  orders[index].updated_at = now;
-
-  await writeMedicalOrdersDB(orders);
-  await sendSmsNotification(orders[index].sender.phone, 'order_accepted', { orderNo: orders[index].order_no }, id);
-  await sendSmsNotification(orders[index].receiver.phone, 'order_accepted', { orderNo: orders[index].order_no }, id);
-
-  res.json({ success: true, message: '已接单' });
+  const accepted = await mutateOrder(id, order => {
+    if (order.status !== 'pending') throw businessError('订单不在待确认状态', 400);
+    const now = new Date().toISOString();
+    if (config.logistics.enabled) {
+      const estimate = calculateEstimate(Number(order.route.distance_km) || 0, order.urgency);
+      prepareLogistics(order, config.logistics.sourceSystem, now, estimate.estimatedMinutes);
+    }
+    order.status = 'accepted';
+    order.status_label = '已确认';
+    order.operator.accepted_by = req.user.id;
+    order.operator.accepted_at = now;
+    order.timeline.push({ status: 'accepted', label: '后台已确认订单', time: now, operator: req.user.id });
+    order.updated_at = now;
+  });
+  await notifyOrderStatus(accepted);
+  let pushed;
+  if (config.logistics.enabled) pushed = await logisticsService.push(id);
+  const current = findOrder(await readMedicalOrdersDB(), id);
+  const message = current.logistics?.push_status === 'rejected' ? '订单已确认，物流参数校验未通过，请核对后手动重试' :
+    pushed?.success === false ? '订单已确认，推送未完成，系统将重试' :
+    config.logistics.enabled ? '订单已确认，物流推送任务已提交' : '订单已确认（物流对接未启用）';
+  res.json({ success: true, message, data: orderView(current) });
 }));
 
-// 管理端：标记待取件
-router.post('/orders/:id/pickup', authRequired, medicalManage, asyncHandler(async (req, res) => {
-  const { id } = req.params;
-  const orders = await readMedicalOrdersDB();
-  const index = orders.findIndex(o => o.id === id);
-
-  if (index === -1) return res.status(404).json({ success: false, message: '订单不存在' });
-  if (orders[index].status !== 'accepted') return res.status(400).json({ success: false, message: '订单不在已接单状态' });
-
-  const now = new Date().toISOString();
-  orders[index].status = 'pickup';
-  orders[index].status_label = '待取件';
-  orders[index].operator.pickup_at = now;
-  orders[index].timeline.push({ status: 'pickup', label: '待取件', time: now, operator: req.user.id });
-  orders[index].updated_at = now;
-
-  await writeMedicalOrdersDB(orders);
-  res.json({ success: true, message: '已标记待取件' });
+router.post('/orders/:id/logistics/retry', authRequired, medicalManage, asyncHandler(async (req, res) => {
+  const order = findOrder(await readMedicalOrdersDB(), req.params.id);
+  if (!order.logistics || !['accepted', 'pickup'].includes(order.status)) throw businessError('当前订单不可重试推送');
+  const result = await logisticsService.push(order.id, true);
+  res.json({ success: result.success === true, message: result.message || (result.skipped ? '订单正在同步或已经推送' : '推送成功') });
 }));
 
-// 管理端：标记配送中
-router.post('/orders/:id/deliver', authRequired, medicalManage, asyncHandler(async (req, res) => {
-  const { id } = req.params;
-  const orders = await readMedicalOrdersDB();
-  const index = orders.findIndex(o => o.id === id);
+// 历史未接入订单保留人工操作；物流订单禁止人工覆盖配送和完成状态。
+for (const [action, allowed, status, label] of [
+  ['pickup', ['accepted'], 'pickup', '待取件'],
+  ['deliver', ['accepted', 'pickup'], 'delivering', '配送中'],
+  ['delivered', ['delivering'], 'delivered', '已送达'],
+  ['complete', ['delivered'], 'completed', '已完成']
+]) {
+  router.post(`/orders/:id/${action}`, authRequired, medicalManage, asyncHandler(async (req, res) => {
+    const order = await mutateOrder(req.params.id, order => {
+      requireManualDelivery(order);
+      if (!allowed.includes(order.status)) throw businessError('当前状态不允许此操作', 400);
+      const now = new Date().toISOString();
+      order.status = status;
+      order.status_label = label;
+      if (status === 'pickup') order.operator.pickup_at = now;
+      if (status === 'delivered') { order.operator.delivered_at = now; order.operator.delivered_by = req.user.id; }
+      if (status === 'completed') {
+        order.operator.completed_at = now;
+        order.operator.completed_by = req.user.id;
+        order.completion_info = { method: 'admin', completed_at: now };
+      }
+      order.timeline.push({ status, label, time: now, operator: req.user.id });
+      order.updated_at = now;
+    });
+    await notifyOrderStatus(order);
+    res.json({ success: true, message: label });
+  }));
+}
 
-  if (index === -1) return res.status(404).json({ success: false, message: '订单不存在' });
-  if (!['accepted', 'pickup'].includes(orders[index].status)) return res.status(400).json({ success: false, message: '当前状态不允许此操作' });
-
-  const now = new Date().toISOString();
-  orders[index].status = 'delivering';
-  orders[index].status_label = '配送中';
-  orders[index].timeline.push({ status: 'delivering', label: '配送中', time: now, operator: req.user.id });
-  orders[index].updated_at = now;
-
-  await writeMedicalOrdersDB(orders);
-  await sendSmsNotification(orders[index].sender.phone, 'order_delivering', { orderNo: orders[index].order_no }, id);
-  await sendSmsNotification(orders[index].receiver.phone, 'order_delivering', { orderNo: orders[index].order_no }, id);
-
-  res.json({ success: true, message: '已标记配送中' });
-}));
-
-// 管理端：标记已送达
-router.post('/orders/:id/delivered', authRequired, medicalManage, asyncHandler(async (req, res) => {
-  const { id } = req.params;
-  const orders = await readMedicalOrdersDB();
-  const index = orders.findIndex(o => o.id === id);
-
-  if (index === -1) return res.status(404).json({ success: false, message: '订单不存在' });
-  if (orders[index].status !== 'delivering') return res.status(400).json({ success: false, message: '订单不在配送中状态' });
-
-  const now = new Date().toISOString();
-  orders[index].status = 'delivered';
-  orders[index].status_label = '已送达';
-  orders[index].operator.delivered_by = req.user.id;
-  orders[index].operator.delivered_at = now;
-  orders[index].timeline.push({ status: 'delivered', label: '已送达', time: now, operator: req.user.id });
-  orders[index].updated_at = now;
-
-  await writeMedicalOrdersDB(orders);
-
-  const padName = orders[index].route.arrival_name;
-  await sendSmsNotification(orders[index].sender.phone, 'order_delivered', { orderNo: orders[index].order_no, padName }, id);
-  await sendSmsNotification(orders[index].receiver.phone, 'order_delivered', { orderNo: orders[index].order_no, padName }, id);
-
-  res.json({ success: true, message: '已标记送达' });
-}));
-
-// 管理端：标记已完成
-router.post('/orders/:id/complete', authRequired, medicalManage, asyncHandler(async (req, res) => {
-  const { id } = req.params;
-  const orders = await readMedicalOrdersDB();
-  const index = orders.findIndex(o => o.id === id);
-
-  if (index === -1) return res.status(404).json({ success: false, message: '订单不存在' });
-  if (orders[index].status !== 'delivered') return res.status(400).json({ success: false, message: '订单不在已送达状态' });
-
-  const now = new Date().toISOString();
-  orders[index].status = 'completed';
-  orders[index].status_label = '已完成';
-  orders[index].operator.completed_by = req.user.id;
-  orders[index].operator.completed_at = now;
-  orders[index].timeline.push({ status: 'completed', label: '已完成', time: now, operator: req.user.id });
-  orders[index].updated_at = now;
-
-  await writeMedicalOrdersDB(orders);
-  await sendSmsNotification(orders[index].sender.phone, 'order_completed', { orderNo: orders[index].order_no }, id);
-
-  res.json({ success: true, message: '订单已完成' });
-}));
-
-// 管理端：标记异常
+// 人工异常不会被成功查询覆盖，也不会超时自动完成。
 router.post('/orders/:id/exception', authRequired, medicalManage, asyncHandler(async (req, res) => {
-  const { id } = req.params;
   const { exception_type, description } = req.body;
-
-  if (!exception_type) {
-    return res.status(400).json({ success: false, message: '请选择异常类型' });
-  }
-
-  const orders = await readMedicalOrdersDB();
-  const index = orders.findIndex(o => o.id === id);
-
-  if (index === -1) return res.status(404).json({ success: false, message: '订单不存在' });
-  if (['completed', 'cancelled'].includes(orders[index].status)) {
-    return res.status(400).json({ success: false, message: '已完成/已取消订单不可标记异常' });
-  }
-
-  const exceptionLabels = {
-    WEATHER: '天气原因', EQUIPMENT: '设备故障', AIRSPACE: '空域限制',
-    ITEM_ISSUE: '物品问题', RECEIVER: '取货人问题', OTHER: '其他'
-  };
-
-  const now = new Date().toISOString();
-  orders[index].status = 'exception';
-  orders[index].status_label = '异常';
-  orders[index].exception_info = {
-    type: exception_type,
-    label: exceptionLabels[exception_type] || exception_type,
-    description: description || '',
-    marked_by: req.user.id,
-    marked_at: now
-  };
-  orders[index].timeline.push({ status: 'exception', label: '异常: ' + (exceptionLabels[exception_type] || exception_type), time: now, operator: req.user.id });
-  orders[index].updated_at = now;
-
-  await writeMedicalOrdersDB(orders);
-  await sendSmsNotification(orders[index].sender.phone, 'order_exception', { orderNo: orders[index].order_no }, id);
-  await sendSmsNotification(orders[index].receiver.phone, 'order_exception', { orderNo: orders[index].order_no }, id);
-
+  const labels = { WEATHER: '天气原因', EQUIPMENT: '设备故障', AIRSPACE: '空域限制', ITEM_ISSUE: '物品问题', RECEIVER: '取货人问题', OTHER: '其他' };
+  if (!Object.prototype.hasOwnProperty.call(labels, exception_type)) throw businessError('请选择异常类型', 400);
+  const order = await mutateOrder(req.params.id, order => {
+    if (['completed', 'cancelled'].includes(order.status)) throw businessError('已完成/已取消订单不可标记异常', 400);
+    const now = new Date().toISOString();
+    order.status = 'exception';
+    order.status_label = '异常';
+    order.exception_info = { type: exception_type, label: labels[exception_type], description: description || '', marked_by: req.user.id, marked_at: now };
+    order.timeline.push({ status: 'exception', label: '异常：' + labels[exception_type], time: now, operator: req.user.id });
+    order.updated_at = now;
+  });
+  await notifyOrderStatus(order);
   res.json({ success: true, message: '已标记异常' });
 }));
 
@@ -1145,10 +1026,11 @@ router.post('/orders/:id/rate', authRequired, asyncHandler(async (req, res) => {
   ratings.push(newRating);
   await writeMedicalRatingsDB(ratings);
 
-  // 更新订单关联
-  const orderIndex = orders.findIndex(o => o.id === id);
-  orders[orderIndex].rating = newRating.id;
-  await writeMedicalOrdersDB(orders);
+  // 仅修改最新订单的评价关联，不覆盖轮询或签收产生的新状态。
+  await mutateOrder(id, latest => {
+    if (latest.rating) throw businessError('该订单已评价', 400);
+    latest.rating = newRating.id;
+  });
 
   res.json({ success: true, data: newRating });
 }));
@@ -1184,71 +1066,48 @@ router.get('/ratings/stats', authRequired, medicalManage, asyncHandler(async (re
 
 async function checkOrderTimeouts() {
   try {
-    const orders = await readMedicalOrdersDB();
-    const now = Date.now();
-    let modified = false;
-
-    for (let i = 0; i < orders.length; i++) {
-      const order = orders[i];
-      if (order.timeout_warned) continue;
-
-      const createdAt = new Date(order.created_at).getTime();
-      const acceptedAt = order.operator.accepted_at ? new Date(order.operator.accepted_at).getTime() : null;
-      const deliveredAt = order.operator.delivered_at ? new Date(order.operator.delivered_at).getTime() : null;
-
-      // 待接单超时
-      if (order.status === 'pending') {
-        const timeoutMs = { normal: 30 * 60000, urgent: 15 * 60000, critical: 5 * 60000 };
-        const timeout = timeoutMs[order.urgency] || 30 * 60000;
-        if (now - createdAt > timeout) {
-          orders[i].timeout_warned = true;
-          orders[i].timeline.push({ status: 'timeout_warn', label: '待接单超时提醒', time: new Date().toISOString(), operator: 'system' });
-          modified = true;
-          logger.warn('订单待接单超时', { orderId: order.id, orderNo: order.order_no });
+    const completed = await mutateMedicalOrdersDB(orders => {
+      const now = new Date().toISOString();
+      const deliveredIds = new Set(orders.filter(o => o.status === 'delivered').map(o => o.id));
+      completeOverdueOrders(orders, now, config.logistics.autoCompleteHours);
+      for (const order of orders) {
+        order.timeout_warnings ||= {};
+        let key, label, from, timeout;
+        if (order.status === 'pending') {
+          key = 'pending'; label = '待确认超时提醒'; from = order.created_at;
+          timeout = ({ normal: 30, urgent: 15, critical: 5 }[order.urgency] || 30) * 60000;
+        } else if (order.status === 'accepted') {
+          key = 'accepted'; label = '已确认未配送超时提醒'; from = order.operator?.accepted_at; timeout = 3600000;
+        } else if (order.status === 'delivered') {
+          key = 'receipt'; label = '已送达，请收件人确认签收'; from = order.operator?.delivered_at; timeout = 2 * 3600000;
+        }
+        if (key && from && !order.timeout_warnings[key] && new Date(now).getTime() - new Date(from).getTime() > timeout) {
+          order.timeout_warnings[key] = now;
+          order.timeline ||= [];
+          order.timeline.push({ status: 'timeout_warn', label, time: now, operator: 'system' });
         }
       }
-
-      // 已接单未配送超时 (60分钟)
-      if (order.status === 'accepted' && acceptedAt) {
-        if (now - acceptedAt > 60 * 60000) {
-          orders[i].timeout_warned = true;
-          orders[i].timeline.push({ status: 'timeout_warn', label: '已接单未配送超时提醒', time: new Date().toISOString(), operator: 'system' });
-          modified = true;
-          logger.warn('订单已接单未配送超时', { orderId: order.id, orderNo: order.order_no });
-        }
-      }
-
-      // 已送达未取件超时 (2小时提醒，4小时标记异常)
-      if (order.status === 'delivered' && deliveredAt) {
-        if (now - deliveredAt > 4 * 60 * 60000) {
-          orders[i].status = 'exception';
-          orders[i].status_label = '异常';
-          orders[i].exception_info = { type: 'RECEIVER', label: '取货人问题', description: '送达超4小时未取件，系统自动标记异常', marked_by: 'system', marked_at: new Date().toISOString() };
-          orders[i].timeline.push({ status: 'exception', label: '超时自动标记异常', time: new Date().toISOString(), operator: 'system' });
-          orders[i].timeout_warned = true;
-          modified = true;
-          logger.warn('订单送达超时自动标记异常', { orderId: order.id, orderNo: order.order_no });
-        } else if (now - deliveredAt > 2 * 60 * 60000 && !order.timeout_warned) {
-          orders[i].timeout_warned = true;
-          orders[i].timeline.push({ status: 'timeout_warn', label: '已送达未取件超时提醒', time: new Date().toISOString(), operator: 'system' });
-          modified = true;
-          logger.warn('订单已送达未取件超时', { orderId: order.id, orderNo: order.order_no });
-        }
-      }
-    }
-
-    if (modified) {
-      await writeMedicalOrdersDB(orders);
-    }
+      return orders.filter(o => deliveredIds.has(o.id) && o.status === 'completed').map(orderView);
+    });
+    for (const order of completed) await notifyOrderStatus(order);
   } catch (err) {
     logger.error('超时检查任务出错', { error: err.message });
   }
 }
 
-// 启动超时检查（每5分钟）
+let timeoutTimer;
 function startTimeoutChecker() {
-  setInterval(checkOrderTimeouts, 5 * 60 * 1000);
-  logger.info('医疗配送超时检查定时任务已启动 (每5分钟)');
+  if (timeoutTimer) return;
+  void checkOrderTimeouts();
+  timeoutTimer = setInterval(checkOrderTimeouts, 60000);
+  timeoutTimer.unref?.();
+  logisticsService.start();
 }
 
-module.exports = { router, startTimeoutChecker };
+function stopMedicalTasks() {
+  clearInterval(timeoutTimer);
+  timeoutTimer = null;
+  logisticsService.stop();
+}
+
+module.exports = { router, startTimeoutChecker, stopMedicalTasks };
