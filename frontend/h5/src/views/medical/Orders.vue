@@ -5,7 +5,7 @@
 
     <van-tabs v-model:active="activeTab" sticky @change="onTabChange">
       <van-tab title="全部" name="" />
-      <van-tab title="待接单" name="pending" />
+      <van-tab title="待配送" name="pending" />
       <van-tab title="配送中" name="delivering" />
       <van-tab title="已完成" name="completed" />
       <van-tab title="已取消" name="cancelled" />
@@ -18,6 +18,7 @@
             <span class="order-no">{{ order.order_no }}</span>
             <van-tag :type="statusTagType(order.status)" size="medium">{{ order.status_label }}</van-tag>
           </div>
+          <p v-if="order.exception_info || order.logistics?.exception_info" class="exception-note">异常提示：{{ order.exception_info?.label || order.logistics?.exception_info?.label }}</p>
           <div class="order-route">
             <span>{{ order.route.departure_name }}</span>
             <van-icon name="arrow" />
@@ -30,7 +31,7 @@
           <div class="order-footer">
             <span class="time">{{ formatTime(order.created_at) }}</span>
             <div class="actions">
-              <van-button v-if="order.status === 'pending'" size="small" type="warning" @click.stop="cancelOrder(order)">取消</van-button>
+              <van-button v-if="order.status === 'pending' && !order.logistics?.cancel_pending && (!order.logistics?.platform_status || order.logistics.platform_status === '待配送')" size="small" type="warning" @click.stop="cancelOrder(order)">取消</van-button>
               <van-button v-if="order.status === 'completed' && !order.rating" size="small" type="primary" @click.stop="$router.push(`/medical/orders/${order.id}/rate`)">评价</van-button>
               <van-button v-if="['completed','cancelled'].includes(order.status)" size="small" plain @click.stop="reorder(order)">再次下单</van-button>
             </div>
@@ -94,7 +95,7 @@ function goDetail(id) {
 }
 
 function statusTagType(status) {
-  const map = { pending: 'warning', accepted: 'primary', pickup: 'primary', delivering: 'primary', delivered: 'success', completed: 'success', cancelled: 'default', exception: 'danger' }
+  const map = { pending: 'warning', delivering: 'primary', completed: 'success', cancelled: 'default' }
   return map[status] || 'default'
 }
 
@@ -196,6 +197,7 @@ async function reorder(order) {
   font-size: 12px;
   color: #999;
 }
+.exception-note { color: var(--danger-color, #ee0a24); font-size: 12px; margin-bottom: 8px; }
 .actions {
   display: flex;
   gap: 8px;

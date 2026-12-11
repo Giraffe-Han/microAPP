@@ -39,9 +39,10 @@
           <template v-else>
             <button v-for="order in recentOrders[activeTab]" :key="order.id" type="button" class="recent-order" @click="router.push(`/medical/orders/${encodeURIComponent(order.id)}`)">
               <div class="order-header"><span class="order-number">{{ order.order_no }}</span><span class="order-status" :class="{ 'status-attention': needsAttention(order) }">{{ order.status_label || '状态待更新' }}</span></div>
+              <p v-if="order.exception_info || order.logistics?.exception_info" class="exception-note">异常提示：{{ order.exception_info?.label || order.logistics?.exception_info?.label }}</p>
               <div class="order-route"><span>{{ order.route?.departure_name || '起送点待确认' }}</span><van-icon name="arrow" /><span>{{ order.route?.arrival_name || '目的地待确认' }}</span></div>
               <div class="order-info"><span>{{ itemSummary(order) }}</span><span v-if="order.urgency !== 'normal'">{{ order.urgency_label }}</span></div>
-              <div class="order-footer"><time>{{ formatTime(order.created_at) }}</time><span>{{ activeTab === 'received' && order.status === 'delivered' ? '待签收 · 查看详情' : '查看详情' }}<van-icon name="arrow" /></span></div>
+              <div class="order-footer"><time>{{ formatTime(order.created_at) }}</time><span>{{ activeTab === 'received' && order.status === 'completed' && !order.receipt_info ? '待签收 · 查看详情' : '查看详情' }}<van-icon name="arrow" /></span></div>
             </button>
             <van-empty v-if="!recentOrders[activeTab].length" image="search" :description="activeTab === 'sent' ? '暂无寄件订单' : '暂无收件订单'" />
           </template>
@@ -147,7 +148,7 @@ function createOrder() {
 }
 function viewAll() { router.push(activeTab.value === 'sent' ? '/medical/orders' : '/medical/received') }
 function onMoreSelect(action) { router.push(action.path) }
-function needsAttention(order) { return order.status === 'exception' || (activeTab.value === 'received' && order.status === 'delivered') }
+function needsAttention(order) { return Boolean(order.exception_info || order.logistics?.exception_info) || (activeTab.value === 'received' && order.status === 'completed' && !order.receipt_info) }
 function itemSummary(order) {
   const item = order.item || {}
   const amount = item.quantity != null ? `${item.quantity}${item.unit || ''}` : item.weight != null ? `${item.weight}kg` : ''
@@ -184,7 +185,8 @@ onBeforeUnmount(() => { disposed = true; ++generation })
 .order-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; font-size: 12px; margin-bottom: 12px; }
 .order-number { color: var(--text-secondary); overflow-wrap: anywhere; min-width: 0; }
 .order-status { color: var(--accent-color); flex-shrink: 0; }
-.status-attention { color: var(--danger-color); }
+.status-attention, .exception-note { color: var(--danger-color); }
+.exception-note { font-size: 12px; margin-bottom: 8px; }
 .order-route { display: flex; align-items: center; gap: 8px; font-size: 14px; line-height: 1.5; }
 .order-route > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .order-route > .van-icon { color: var(--text-tertiary); flex-shrink: 0; }

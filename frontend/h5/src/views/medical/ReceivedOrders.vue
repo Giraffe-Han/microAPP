@@ -5,9 +5,10 @@
 
     <van-tabs v-model:active="activeTab" sticky @change="onTabChange">
       <van-tab title="全部" name="" />
+      <van-tab title="待配送" name="pending" />
       <van-tab title="配送中" name="delivering" />
-      <van-tab title="待签收" name="delivered" />
-      <van-tab title="已签收" name="completed" />
+      <van-tab title="已完成" name="completed" />
+      <van-tab title="已取消" name="cancelled" />
     </van-tabs>
 
     <van-pull-refresh v-model="refreshing" @refresh="onRefresh">
@@ -17,6 +18,7 @@
             <span class="order-no">{{ order.order_no }}</span>
             <van-tag :type="statusTagType(order.status)" size="medium">{{ order.status_label }}</van-tag>
           </div>
+          <p v-if="order.exception_info || order.logistics?.exception_info" class="exception-note">异常提示：{{ order.exception_info?.label || order.logistics?.exception_info?.label }}</p>
           <div class="order-route">
             <span>{{ order.route.departure_name }}</span>
             <van-icon name="arrow" />
@@ -29,7 +31,7 @@
           <div class="order-footer">
             <span class="time">{{ formatTime(order.created_at) }}</span>
             <div class="actions">
-              <van-button v-if="order.status === 'delivered'" size="small" type="success" @click.stop="confirmReceipt(order)">确认签收</van-button>
+              <van-button v-if="order.status === 'completed' && !order.receipt_info" size="small" type="success" @click.stop="confirmReceipt(order)">确认签收</van-button>
             </div>
           </div>
         </div>
@@ -99,7 +101,7 @@ function goDetail(id) {
 }
 
 function statusTagType(status) {
-  const map = { pending: 'warning', accepted: 'primary', pickup: 'primary', delivering: 'primary', delivered: 'success', completed: 'success', cancelled: 'default', exception: 'danger' }
+  const map = { pending: 'warning', delivering: 'primary', completed: 'success', cancelled: 'default' }
   return map[status] || 'default'
 }
 
@@ -195,6 +197,7 @@ async function confirmReceipt(order) {
   font-size: 12px;
   color: #999;
 }
+.exception-note { color: var(--danger-color, #ee0a24); font-size: 12px; margin-bottom: 8px; }
 .actions {
   display: flex;
   gap: 8px;

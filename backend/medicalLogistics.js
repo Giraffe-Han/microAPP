@@ -38,6 +38,15 @@ function prepareLogistics(order, sourceSystem, now, estimatedMinutes) {
     tempControl: (order.item.temp_requirement || []).map(t => TEMP_LABELS[t] || t).join('、'),
     urgency: URGENCY_LABELS[order.urgency] || order.urgency
   };
+  // 新订单冻结平台校验过的航线组合；旧任务仍按原快照重试，不自动补航线。
+  if (order.route.route_no || order.route.direction) {
+    if (!order.route.route_no || !['FORWARD', 'REVERSE'].includes(order.route.direction) ||
+      !order.route.start_site_no || !order.route.end_site_no) throw businessError('配送航线信息不完整', 400);
+    Object.assign(payload, {
+      routeNo: order.route.route_no, direction: order.route.direction,
+      startSiteNo: order.route.start_site_no, endSiteNo: order.route.end_site_no
+    });
+  }
   // 预留真实重量，不把件数、箱数换算为公斤。
   const weight = Number(order.item.weight_kg ?? order.item.weight);
   if (Number.isFinite(weight) && weight > 0) payload.estWeightKg = weight;
@@ -48,6 +57,35 @@ function prepareLogistics(order, sourceSystem, now, estimatedMinutes) {
     platform_status: null, waybill_no: null, last_synced_at: null,
     last_error: null, lease: null, cancel_request: null
   };
+}
+
+const STATUS_LABELS = { pending: '待配送', delivering: '配送中', completed: '已完成', cancelled: '已取消' };
+
+// 旧状态在读取展示及单笔变更时兼容，不批量改库，也不创建新的推送任务。
+function normalizeOrder(order) {
+  const previous = order.status;
+  if (['accepted', 'pickup'].includes(previous)) order.status = 'pending';
+  if (previous === 'delivered') {
+    order.status = 'completed';
+    order.completion_info ||= { method: 'legacy_delivery', completed_at: order.operator?.delivered_at || order.updated_at };
+  }
+  if (previous === 'exception') {
+    const stage = [...(order.timeline || [])].reverse().find(t => ['pending', 'accepted', 'pickup', 'delivering', 'delivered'].includes(t.status))?.status;
+    order.status = ['delivering', 'delivered'].includes(stage) || order.logistics?.actual_takeoff_time ? 'delivering' : 'pending';
+    order.exception_info ||= { type: 'OTHER', label: '历史异常', description: '请联系配送联系人核对', marked_at: order.updated_at };
+  }
+  order.status_label = STATUS_LABELS[order.status] || order.status_label;
+  for (const entry of order.timeline || []) {
+    if (['accepted', 'pickup'].includes(entry.status)) {
+      entry.event ||= entry.status === 'accepted' ? 'received' : 'pickup';
+      entry.status = 'pending';
+      entry.label = entry.event === 'received' ? '订单已接收，待配送' : '已取件，待配送';
+    } else if (entry.status === 'delivered') {
+      entry.status = 'completed'; entry.label = '配送已完成';
+    } else if (entry.status === 'pending' && entry.label === '待接单') entry.label = '待配送';
+    else if (entry.status === 'exception') { entry.status = order.status; entry.event = 'exception'; }
+  }
+  return order;
 }
 
 function changeState(order, status, label, now, operator = 'logistics') {
@@ -69,19 +107,22 @@ function applyQueryResult(order, result, now) {
     actualTakeoffTime: 'actual_takeoff_time', actualLandingTime: 'actual_landing_time',
     planStartTime: 'plan_start_time', planEndTime: 'plan_end_time'
   })) {
-    sync[local] = remote.endsWith('Time') ? parsePlatformTime(result[remote]) : (typeof result[remote] === 'string' ? result[remote] : null);
+    const value = remote.endsWith('Time') ? parsePlatformTime(result[remote]) : (typeof result[remote] === 'string' ? result[remote] : null);
+    // 晚响应缺失字段时保留已同步的有效信息，尤其不能丢失实际起飞进度。
+    if (value !== null || sync[local] === undefined) sync[local] = value;
   }
-  // 查询只同步配送，不覆盖用户签收、自动完成及本地人工异常。
+  normalizeOrder(order);
+  // 异常是独立标记；配送进度仍由平台同步，终态及签收记录不回退。
   if (['completed', 'cancelled'].includes(order.status)) return;
-  if (order.status === 'exception' && order.exception_info?.type !== 'LOGISTICS' && result.status !== '已取消') return;
-  if (result.status === '配送中' && ['accepted', 'pickup'].includes(order.status)) {
+  if (result.status === '配送中' && order.status === 'pending') {
     changeState(order, 'delivering', '配送中', sync.actual_takeoff_time || now);
   } else if (result.status === '已完成') {
-    changeState(order, 'delivered', '已送达', now);
+    changeState(order, 'completed', '已完成', now);
     order.operator ||= {};
-    // 自动完成从我方首次获知送达时起计时，避免晚同步时直接跳过签收窗口。
-    order.operator.delivered_at ||= now;
-    order.logistics.auto_complete_from ||= now;
+    order.operator.delivered_at ||= sync.actual_landing_time || now;
+    order.operator.completed_at = now;
+    order.operator.completed_by = 'logistics';
+    order.completion_info = { method: 'logistics', completed_at: now };
   } else if (result.status === '已取消') {
     const request = sync.cancel_request;
     const stage = order.status;
@@ -91,34 +132,30 @@ function applyQueryResult(order, result, now) {
     };
     sync.cancel_request = null;
   } else if (['配送失败', '异常中断'].includes(result.status)) {
-    changeState(order, 'exception', result.status, now);
-    order.exception_info = { type: 'LOGISTICS', label: result.status, description: '请联系配送联系人了解详情', marked_by: 'logistics', marked_at: now };
+    if (order.status === 'pending' && sync.actual_takeoff_time) changeState(order, 'delivering', '配送中', sync.actual_takeoff_time);
+    const exception = { type: 'LOGISTICS', label: result.status, description: '请联系配送联系人了解详情', marked_by: 'logistics', marked_at: now };
+    if (!order.exception_info || order.exception_info.type === 'LOGISTICS') order.exception_info = exception;
+    else order.logistics.exception_info = exception;
+    order.timeline ||= [];
+    order.timeline.push({ status: order.status, event: 'exception', label: result.status, time: now, operator: 'logistics' });
+    order.updated_at = now;
   }
 }
 
-function completeOverdueOrders(orders, now, hours = 24) {
+// 保留旧调用契约但停用24小时自动完成；只兼容已经送达的历史记录，不伪造签收。
+function completeOverdueOrders(orders) {
   let completed = 0;
-  const nowMs = new Date(now).getTime();
-  if (!Number.isFinite(nowMs) || !Number.isFinite(hours) || hours <= 0) return completed;
   for (const order of orders) {
-    if (order.status !== 'delivered' || order.logistics?.cancel_request) continue;
-    const from = order.logistics?.auto_complete_from || order.operator?.delivered_at;
-    const fromMs = new Date(from).getTime();
-    if (!from || !Number.isFinite(fromMs) || nowMs - fromMs < hours * 3600000) continue;
-    changeState(order, 'completed', '已完成', now, 'system');
-    order.operator ||= {};
-    order.operator.completed_at = now;
-    order.operator.completed_by = 'system';
-    order.completion_info = { method: 'timeout', completed_at: now, description: '系统超时自动完成，不代表用户确认签收' };
-    completed++;
+    const previous = order.status;
+    normalizeOrder(order);
+    if (previous === 'delivered' && order.status === 'completed') completed++;
   }
   return completed;
 }
 
 // 对外响应不暴露请求快照、租约及取消内部数据。
 function publicOrder(order, options = {}) {
-  const result = JSON.parse(JSON.stringify(order));
-  result.auto_complete_hours = options.autoCompleteHours || 24;
+  const result = normalizeOrder(JSON.parse(JSON.stringify(order)));
   if (result.logistics) {
     delete result.logistics.payload;
     delete result.logistics.lease;
@@ -130,7 +167,7 @@ function publicOrder(order, options = {}) {
   return result;
 }
 
-function createLogisticsService({ options, readOrders, mutateOrders, http, clock = () => new Date().toISOString(), log = console, onTransition = async () => {} }) {
+function createLogisticsService({ options, readOrders, mutateOrders, http, clock = () => new Date().toISOString(), log = console, onTransition = async () => {}, isPaused = () => false }) {
   let timer = null;
   let ticking = false;
   const interval = options.pollIntervalMs || 60000;
@@ -139,6 +176,56 @@ function createLogisticsService({ options, readOrders, mutateOrders, http, clock
 
   function requireEnabled() {
     if (!options.enabled || !options.baseUrl || !options.sourceSystem) throw businessError('物流对接尚未启用，请联系管理员', 503);
+  }
+
+  // 站点、航线只从配置的物流平台读取，不接受客户端提供请求地址。
+  async function catalog(path, params) {
+    requireEnabled();
+    if (isPaused()) throw businessError('平台维护中', 503);
+    let response;
+    try {
+      response = await http.request({
+        method: 'GET', url: options.baseUrl.replace(/\/+$/, '') + '/openapi/miniapp/' + path,
+        params, timeout: options.timeoutMs || 5000, maxRedirects: 0, maxContentLength: 1048576
+      });
+    } catch { throw businessError('配送站点或航线暂时无法加载，请稍后重试', 502); }
+    const body = response.data;
+    if (body?.success !== true || Number(body.code) !== 200) throw businessError('配送站点或航线暂时无法加载，请稍后重试', 502);
+    return body.result;
+  }
+
+  function siteView(site) {
+    if (!site || typeof site.siteNo !== 'string' || !site.siteNo.trim() || site.siteNo.length > 128 ||
+      typeof site.name !== 'string' || !site.name.trim()) throw businessError('物流平台站点信息无效，请稍后重试', 502);
+    return { siteNo: site.siteNo, name: site.name, siteType: site.siteType, region: site.region, lng: site.lng, lat: site.lat };
+  }
+
+  async function listSites() {
+    const sites = await catalog('site/list');
+    if (!Array.isArray(sites)) throw businessError('物流平台站点列表格式异常', 502);
+    return sites.map(siteView);
+  }
+
+  async function getRouteEnds(startSiteNo) {
+    if (typeof startSiteNo !== 'string' || !startSiteNo.trim() || startSiteNo.length > 128) throw businessError('请选择有效起送点', 400);
+    const result = await catalog('route/ends', { startSiteNo });
+    if (!result || !Array.isArray(result.ends)) throw businessError('物流平台航线列表格式异常', 502);
+    // 平台允许无效或停用起点返回空降点，不把空列表当网络故障。
+    const startSite = result.startSite ? siteView(result.startSite) : null;
+    if (startSite && startSite.siteNo !== startSiteNo) throw businessError('物流平台起送点信息不匹配', 502);
+    if (!startSite && result.ends.length) throw businessError('物流平台起送点信息缺失', 502);
+    const ends = result.ends.map(end => {
+      const site = siteView(end?.site);
+      if (!Array.isArray(end.routes)) throw businessError('物流平台航线信息无效', 502);
+      const routes = end.routes.map(route => {
+        if (typeof route?.routeNo !== 'string' || !route.routeNo.trim() || route.routeNo.length > 128 ||
+          !['FORWARD', 'REVERSE'].includes(route.direction) || typeof route.lengthM !== 'number' ||
+          !Number.isFinite(route.lengthM) || route.lengthM <= 0) throw businessError('物流平台航线信息无效', 502);
+        return { routeNo: route.routeNo, direction: route.direction, routeName: route.routeName, routeType: route.routeType, lengthM: route.lengthM };
+      });
+      return { site, routes };
+    }).filter(end => end.site.siteNo !== startSiteNo && end.routes.length);
+    return { startSite, ends };
   }
 
   async function notify(order) {
@@ -151,9 +238,10 @@ function createLogisticsService({ options, readOrders, mutateOrders, http, clock
     return mutateOrders(orders => {
       const order = orders.find(o => o.id === id);
       if (!order) throw businessError('订单不存在', 404);
+      normalizeOrder(order);
       const sync = order.logistics;
       if (operation === 'cancel' && order.status === 'cancelled') return { local: true, order };
-      if (operation === 'cancel' && !['pending', 'accepted', 'pickup'].includes(order.status) && !sync?.cancel_request) throw businessError('当前状态不可取消，请联系配送联系人');
+      if (operation === 'cancel' && order.status !== 'pending' && !sync?.cancel_request) throw businessError('当前状态不可取消，请联系配送联系人');
       if (['completed', 'cancelled'].includes(order.status)) return null;
       if (sync?.lease && new Date(sync.lease.expires_at).getTime() > new Date(now).getTime()) {
         if (operation === 'cancel') throw businessError('订单正在同步，请稍后重试取消');
@@ -231,6 +319,7 @@ function createLogisticsService({ options, readOrders, mutateOrders, http, clock
   }
 
   async function run(id, operation, cancelInfo, force = false) {
+    if (isPaused()) throw businessError('平台维护中', 503);
     const claimed = await claim(id, operation, cancelInfo, force);
     if (!claimed) return { skipped: true };
     if (claimed.local) {
@@ -262,6 +351,13 @@ function createLogisticsService({ options, readOrders, mutateOrders, http, clock
           state.waybill_no = result.waybillNo;
           state.pushed_at = now;
           state.platform_status = null;
+          // 接收是同步事件，不增加主状态；待配送一直保留到平台开始配送。
+          current.operator ||= {};
+          current.operator.accepted_by = 'logistics';
+          current.operator.accepted_at = now;
+          current.timeline ||= [];
+          current.timeline.push({ status: current.status, event: 'received', label: '物流平台已接收订单', time: now, operator: 'logistics' });
+          current.updated_at = now;
         } else if (operation === 'query') {
           applyQueryResult(current, result, now);
         } else {
@@ -305,13 +401,14 @@ function createLogisticsService({ options, readOrders, mutateOrders, http, clock
   }
 
   async function tick() {
-    if (ticking || !options.enabled) return;
+    if (ticking || !options.enabled || isPaused()) return;
     ticking = true;
     try {
       const orders = await readOrders();
       for (const order of orders) {
+        if (isPaused()) break;
         const sync = order.logistics;
-        if (!sync || ['completed', 'cancelled'].includes(order.status)) continue;
+        if (!sync || ['completed', 'cancelled'].includes(publicOrder(order).status)) continue;
         if (new Date(sync.next_attempt_at).getTime() > new Date(clock()).getTime()) continue;
         if (sync.cancel_request) {
           try { await cancel(order.id, sync.cancel_request); } catch { /* 保留取消任务，下个周期重试 */ }
@@ -329,7 +426,7 @@ function createLogisticsService({ options, readOrders, mutateOrders, http, clock
   }
 
   function start() {
-    if (!options.enabled || timer) return;
+    if (!options.enabled || timer || isPaused()) return;
     requireEnabled();
     void tick();
     timer = setInterval(() => { void tick(); }, interval);
@@ -341,7 +438,7 @@ function createLogisticsService({ options, readOrders, mutateOrders, http, clock
     timer = null;
   }
 
-  return { push, cancel, tick, start, stop };
+  return { push, cancel, tick, start, stop, listSites, getRouteEnds };
 }
 
-module.exports = { createLogisticsService, prepareLogistics, publicOrder, completeOverdueOrders, formatShanghaiTime, parsePlatformTime, applyQueryResult, businessError };
+module.exports = { createLogisticsService, prepareLogistics, publicOrder, completeOverdueOrders, formatShanghaiTime, parsePlatformTime, applyQueryResult, businessError, normalizeOrder };

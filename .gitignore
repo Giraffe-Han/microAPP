@@ -29,6 +29,13 @@ backend/.jwt-secret
 backend/backups/
 # 本地隔离测试副本含合成数据及密钥文件，不作为发布内容
 /.smoke-backend/
+/shared/
+/releases/
+/current
+/previous
+/.deploy-lock
+/deployment-state.json
+/release-manifest.json
 /.workbuddy/
 # 生产证书不得进入版本库；忽略规则不会自动取消已有暂存
 /docs/ssl cert/

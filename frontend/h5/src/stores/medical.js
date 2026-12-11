@@ -215,16 +215,6 @@ export const useMedicalStore = defineStore('medical', {
       }
     },
 
-    async acceptOrder(id) {
-      const res = await axios.post(`/api/medical/orders/${id}/accept`)
-      return res.data
-    },
-
-    async pickupOrder(id) {
-      const res = await axios.post(`/api/medical/orders/${id}/pickup`)
-      return res.data
-    },
-
     async deliverOrder(id) {
       const res = await axios.post(`/api/medical/orders/${id}/deliver`)
       return res.data

@@ -96,7 +96,7 @@ class Logger {
 
 // 创建默认日志实例
 const logger = new Logger({
-  logDir: process.env.LOG_DIR || './logs',
+  logDir: require('./runtimePaths').resolvePaths().LOG_DIR,
   level: process.env.LOG_LEVEL || 'info'
 });
 

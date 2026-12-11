@@ -9,6 +9,7 @@
         <van-button type="default" size="small" icon="replay" @click="fetchPads">刷新</van-button>
       </template>
     </DataToolbar>
+    <p class="catalog-note">此处维护本地起降场。物流对接启用后，下单可用站点及航线以物流平台台账为准，修改此处不会变更平台站点。</p>
 
     <!-- 统计 -->
     <div class="stats-row">
@@ -213,6 +214,7 @@ onMounted(fetchPads)
 </script>
 
 <style scoped>
+.catalog-note { color: var(--text-secondary); font-size: 12px; line-height: 1.6; margin: 12px 0; }
 .pad-list {
   padding-bottom: 20px;
 }

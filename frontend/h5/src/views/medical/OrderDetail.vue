@@ -9,7 +9,7 @@
         <van-icon :name="statusIcon" size="28" />
         <div>
           <p class="status-label">{{ order.status_label }}</p>
-          <p class="status-desc" v-if="order.status === 'exception'">{{ order.exception_info?.label }}</p>
+          <p class="status-desc" v-if="order.exception_info || order.logistics?.exception_info">有异常记录，请查看下方异常说明</p>
         </div>
       </div>
 
@@ -69,7 +69,7 @@
       <!-- 底部操作 -->
       <div class="bottom-actions">
         <!-- 收件人视角：签收确认 -->
-        <van-button v-if="order.status === 'delivered' && isReceiver" type="success" block round @click="confirmReceipt">确认签收</van-button>
+        <van-button v-if="order.status === 'completed' && !order.receipt_info && isReceiver" type="success" block round @click="confirmReceipt">确认签收</van-button>
         <!-- 寄件人视角 -->
         <van-button v-if="canCancel && isSender" type="warning" block round @click="cancelOrder">取消订单</van-button>
         <van-button v-if="order.status === 'completed' && !order.rating && isSender" type="primary" block round @click="$router.push(`/medical/orders/${order.id}/rate`)">评价配送</van-button>
@@ -117,11 +117,11 @@ const isReceiver = computed(() => {
 })
 
 const statusIcon = computed(() => {
-  const map = { pending: 'clock-o', accepted: 'checked', pickup: 'logistics', delivering: 'logistics', delivered: 'location-o', completed: 'success', cancelled: 'close', exception: 'warning-o' }
+  const map = { pending: 'clock-o', delivering: 'logistics', completed: 'success', cancelled: 'close' }
   return map[order.value?.status] || 'info-o'
 })
 
-const canCancel = computed(() => ['pending', 'accepted', 'pickup'].includes(order.value?.status) && !order.value?.logistics?.cancel_pending && (!order.value?.logistics?.platform_status || order.value.logistics.platform_status === '待配送'))
+const canCancel = computed(() => order.value?.status === 'pending' && !order.value?.logistics?.cancel_pending && (!order.value?.logistics?.platform_status || order.value.logistics.platform_status === '待配送'))
 let refreshTimer
 let refreshing = 0
 let refreshSequence = 0

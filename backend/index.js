@@ -1,5 +1,7 @@
-// Load environment variables
-require('dotenv').config();
+// 在加载任何业务模块前读取显式共享环境。
+const { loadEnvironment, resolvePaths, isMaintenance, resolveImage } = require('./runtimePaths');
+loadEnvironment();
+const runtime = resolvePaths();
 
 const express = require('express');
 const bodyParser = require('body-parser');
@@ -46,6 +48,8 @@ const { router: medicalRouter, startTimeoutChecker, stopMedicalTasks } = require
 
 const app = express();
 const PORT = config.server.port;
+const { releaseIdentity, installHealth } = require('./releaseHealth');
+const setReady = installHealth(app, runtime, releaseIdentity());
 
 // 部署在 Nginx 之后：信任内网代理传来的 X-Forwarded-For，req.ip 才是真实客户端地址（限流/审计依赖）
 function parseTrustProxy(value) {
@@ -121,31 +125,42 @@ app.use(bodyParser.urlencoded({ limit: '50mb', extended: true }));
 app.use(sanitizeBody);
 
 // Serve static files with cache headers
-app.use(express.static(path.join(__dirname, 'public'), {
+// 上传单独挂载，校验真实路径，缺失资源不落入 SPA。
+for (const prefix of ['/uploads', '/api/uploads']) {
+    app.use(prefix, (req, res, next) => {
+        if (!['GET', 'HEAD'].includes(req.method)) return res.status(405).end();
+        const file = resolveImage('/uploads' + req.path, runtime);
+        // 视频也需要真实路径边界校验。
+        let target = file;
+        if (!target && /\.(mp4|mov|webm|m4v|heic|heif)$/i.test(req.path)) {
+            try {
+                const candidate = fs.realpathSync(path.resolve(runtime.UPLOAD_DIR, '.' + req.path));
+                if (require('./runtimePaths').inside(fs.realpathSync(runtime.UPLOAD_DIR), candidate)) target = candidate;
+            } catch { /* 缺失资源返回 404 */ }
+        }
+        if (!target) return res.status(404).end();
+        return res.set('X-Content-Type-Options', 'nosniff').sendFile(target);
+    });
+}
+app.use(express.static(runtime.PUBLIC_DIR, {
     maxAge: '7d',
     etag: true,
     lastModified: true,
-    immutable: false
+    immutable: false,
+    setHeaders: (res, filename) => {
+        if (path.basename(filename) === 'index.html') res.setHeader('Cache-Control', 'no-store');
+    }
 }));
 
 // Image compression endpoint with disk cache + WebP support
 const sharp = require('sharp');
-const IMAGE_CACHE_DIR = path.join(__dirname, '.image-cache');
+const IMAGE_CACHE_DIR = runtime.IMAGE_CACHE_DIR;
 if (!fs.existsSync(IMAGE_CACHE_DIR)) {
     fs.mkdirSync(IMAGE_CACHE_DIR, { recursive: true });
 }
 
-const PUBLIC_DIR = path.join(__dirname, 'public');
-const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp']);
-
-// 只允许读取 public 目录下的图片文件，防止 ../ 路径穿越读取 users.json 等数据文件
 function resolvePublicImage(url) {
-    if (typeof url !== 'string' || !url) return null;
-    const resolved = path.resolve(PUBLIC_DIR, url.replace(/^[\\/]+/, ''));
-    if (!resolved.startsWith(PUBLIC_DIR + path.sep)) return null;
-    if (!IMAGE_EXTENSIONS.has(path.extname(resolved).toLowerCase())) return null;
-    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return null;
-    return resolved;
+    return resolveImage(url, runtime);
 }
 
 app.get('/api/image', asyncHandler(async (req, res) => {
@@ -295,7 +310,7 @@ app.get('/api/games/assign', (req, res) => {
 // Multer Storage Configuration
 const storage = multer.diskStorage({
     destination: function (req, file, cb) {
-        const uploadDir = path.join(__dirname, 'public/uploads');
+        const uploadDir = runtime.UPLOAD_DIR;
         if (!fs.existsSync(uploadDir)){
             fs.mkdirSync(uploadDir, { recursive: true });
         }
@@ -1886,7 +1901,7 @@ app.get('*', (req, res) => {
     }
 
     // Otherwise serve index.html for client-side routing (Vue Router)
-    res.sendFile(path.join(__dirname, 'public', 'index.html'));
+    res.set('Cache-Control', 'no-store').sendFile(path.join(runtime.PUBLIC_DIR, 'index.html'));
 });
 
 // 404 handler for API routes
@@ -1901,20 +1916,30 @@ async function bootstrap() {
 
     // 初始化存储
     await initStorage();
-    await ensureDefaultCases();
-    await checkAdminAccounts();
+    if (!runtime.release && !isMaintenance(runtime)) {
+        await ensureDefaultCases();
+        await checkAdminAccounts();
+    }
 
-    // 启动医疗配送超时检查任务
-    startTimeoutChecker();
+    // 维护期间不启动任务；开放后由守卫启动，切入维护时立即暂停。
+    const taskGuard = setInterval(() => {
+        if (isMaintenance(runtime)) stopMedicalTasks();
+        else startTimeoutChecker();
+    }, 1000);
+    taskGuard.unref();
+    if (!isMaintenance(runtime)) startTimeoutChecker();
 
     // 启动服务器
     const server = app.listen(PORT, () => {
+        setReady(true);
         logger.info(`Server is running on http://localhost:${PORT}`);
         logger.info(`Environment: ${config.server.env}`);
         logger.info(`Database: ${config.database.usePostgres ? 'PostgreSQL' : 'JSON File'}`);
     });
-    server.on('close', stopMedicalTasks);
+    server.on('close', () => { clearInterval(taskGuard); stopMedicalTasks(); });
     const shutdown = () => {
+        setReady(false);
+        clearInterval(taskGuard);
         stopMedicalTasks();
         server.close(() => process.exit(0));
         setTimeout(() => process.exit(0), 30000).unref();

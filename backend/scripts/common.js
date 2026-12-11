@@ -7,10 +7,8 @@ const path = require('path');
 const { KNOWN_DEFAULT_PASSWORDS } = require('../passwordPolicy');
 
 const BACKEND_DIR = path.join(__dirname, '..');
-const BACKUP_DIR = path.join(BACKEND_DIR, 'backups');
-
 function loadEnv() {
-  require('dotenv').config({ path: path.join(BACKEND_DIR, '.env') });
+  require('../runtimePaths').loadEnvironment();
 }
 
 function timestamp() {
@@ -24,6 +22,7 @@ function timestamp() {
  * @returns {string} 备份文件路径
  */
 function backupUsers(users, label) {
+  const { BACKUP_DIR } = require('../runtimePaths').resolvePaths();
   fs.mkdirSync(BACKUP_DIR, { recursive: true, mode: 0o700 });
   const file = path.join(BACKUP_DIR, `users-${label}-${timestamp()}.json`);
   fs.writeFileSync(file, JSON.stringify(users, null, 2), { mode: 0o600 });

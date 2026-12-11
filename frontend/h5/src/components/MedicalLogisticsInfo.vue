@@ -18,11 +18,19 @@
     <van-cell v-if="sync.contact_phone" title="配送联系人" :value="`${sync.contact_name || ''} ${sync.contact_phone}`" is-link :url="`tel:${sync.contact_phone}`" />
     <van-cell v-else title="配送协助" label="取消受限或配送异常时，请联系专门的配送联系人" />
   </van-cell-group>
-  <van-cell-group v-if="order.status === 'delivered' || order.completion_info" inset title="完成说明">
-    <van-cell v-if="order.status === 'delivered'" title="等待收件人签收" :label="`送达后 ${order.auto_complete_hours || 24} 小时未确认，系统将自动完成；有问题请及时联系配送联系人。`" />
-    <van-cell v-else-if="order.completion_info?.method === 'timeout'" title="系统超时自动完成" label="该记录不代表用户确认签收" />
-    <van-cell v-else-if="order.completion_info?.method === 'receiver'" title="收件人已确认签收" />
-    <van-cell v-else title="后台确认完成" />
+  <van-cell-group v-if="order.exception_info || sync.exception_info" inset title="异常记录">
+    <van-cell v-if="order.exception_info" :title="order.exception_info.label || '异常提示'" :label="order.exception_info.description" />
+    <van-cell v-if="sync.exception_info" :title="sync.exception_info.label || '平台异常'" :label="sync.exception_info.description" />
+    <van-cell title="处理说明" label="异常记录不代表已完成或已取消，请联系配送联系人核对。" />
+  </van-cell-group>
+  <van-cell-group v-if="order.status === 'completed'" inset title="完成与签收记录">
+    <van-cell v-if="order.completion_info?.method === 'logistics'" title="物流平台配送完成" label="配送完成与收件人签收分别记录" />
+    <van-cell v-else-if="order.completion_info?.method === 'timeout'" title="历史系统超时完成" label="该历史记录不代表用户确认签收" />
+    <van-cell v-else-if="order.completion_info?.method === 'legacy_delivery'" title="历史配送已完成" />
+    <van-cell v-else-if="order.completion_info?.method === 'receiver'" title="历史收件人签收完成" />
+    <van-cell v-else title="配送已完成" />
+    <van-cell v-if="order.receipt_info" title="收件人已确认签收" :value="formatTime(order.receipt_info.confirmed_at)" />
+    <van-cell v-else title="尚无收件人签收记录" label="收件人可另行确认签收，不影响订单已完成状态" />
   </van-cell-group>
 </template>
 

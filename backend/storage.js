@@ -4,20 +4,24 @@ const { USE_POSTGRES, ensureJsonStoreTable, query, withTransaction } = require('
 const { cache, CacheKeys } = require('./cache');
 const { logger } = require('./logger');
 
-const DB_FILE = path.join(__dirname, 'data.json');
-const CASES_FILE = path.join(__dirname, 'cases.json');
-const CASE_CATEGORIES_FILE = path.join(__dirname, 'case_categories.json');
-const USERS_FILE = path.join(__dirname, 'users.json');
-const SERVICES_CONFIG_FILE = path.join(__dirname, 'services_config.json');
-const REVIEWS_FILE = path.join(__dirname, 'reviews.json');
-const MEDICAL_ORDERS_FILE = path.join(__dirname, 'medical_orders.json');
-const MEDICAL_CERTIFICATIONS_FILE = path.join(__dirname, 'medical_certifications.json');
-const MEDICAL_PADS_FILE = path.join(__dirname, 'medical_pads.json');
-const MEDICAL_CONTACTS_FILE = path.join(__dirname, 'medical_contacts.json');
-const MEDICAL_RATINGS_FILE = path.join(__dirname, 'medical_ratings.json');
-const MEDICAL_SMS_LOGS_FILE = path.join(__dirname, 'medical_sms_logs.json');
-const ACCOUNT_REQUESTS_FILE = path.join(__dirname, 'account_requests.json');
-const AUDIT_LOGS_FILE = path.join(__dirname, 'audit_logs.json');
+const { resolvePaths, isMaintenance } = require('./runtimePaths');
+const { atomicJson } = require('./atomicJson');
+const runtime = resolvePaths();
+const DATA_DIR = runtime.DATA_DIR;
+const DB_FILE = path.join(DATA_DIR, 'data.json');
+const CASES_FILE = path.join(DATA_DIR, 'cases.json');
+const CASE_CATEGORIES_FILE = path.join(DATA_DIR, 'case_categories.json');
+const USERS_FILE = path.join(DATA_DIR, 'users.json');
+const SERVICES_CONFIG_FILE = path.join(DATA_DIR, 'services_config.json');
+const REVIEWS_FILE = path.join(DATA_DIR, 'reviews.json');
+const MEDICAL_ORDERS_FILE = path.join(DATA_DIR, 'medical_orders.json');
+const MEDICAL_CERTIFICATIONS_FILE = path.join(DATA_DIR, 'medical_certifications.json');
+const MEDICAL_PADS_FILE = path.join(DATA_DIR, 'medical_pads.json');
+const MEDICAL_CONTACTS_FILE = path.join(DATA_DIR, 'medical_contacts.json');
+const MEDICAL_RATINGS_FILE = path.join(DATA_DIR, 'medical_ratings.json');
+const MEDICAL_SMS_LOGS_FILE = path.join(DATA_DIR, 'medical_sms_logs.json');
+const ACCOUNT_REQUESTS_FILE = path.join(DATA_DIR, 'account_requests.json');
+const AUDIT_LOGS_FILE = path.join(DATA_DIR, 'audit_logs.json');
 
 const JSON_KEYS = {
     applications: 'applications',
@@ -38,18 +42,27 @@ const JSON_KEYS = {
 
 function readJsonFile(filePath, fallback) {
     try {
-        if (!fs.existsSync(filePath)) return fallback;
-        const data = fs.readFileSync(filePath);
-        return JSON.parse(data);
+        if (!fs.existsSync(filePath)) {
+            if (runtime.release) throw new Error('发布数据文件缺失：' + path.basename(filePath));
+            return fallback;
+        }
+        const data = JSON.parse(fs.readFileSync(filePath));
+        if (runtime.release && (path.basename(filePath) === 'services_config.json' ? !data || Array.isArray(data) || typeof data !== 'object' : !Array.isArray(data))) {
+            throw new Error('发布数据格式错误：' + path.basename(filePath));
+        }
+        return data;
     } catch (err) {
         logger.error(`Error reading ${filePath}`, { error: err.message });
+        if (runtime.release) throw err;
         return fallback;
     }
 }
 
 function writeJsonFile(filePath, data) {
     try {
-        fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
+        if (isMaintenance(runtime)) throw new Error('维护期间禁止业务写入');
+        if (runtime.release) readJsonFile(filePath, null);
+        atomicJson(filePath, data);
         return true;
     } catch (err) {
         logger.error(`Error writing ${filePath}`, { error: err.message });
@@ -63,6 +76,17 @@ async function initStorage() {
         return;
     }
 
+    if (runtime.release) {
+        for (const [key, value] of Object.entries(JSON_KEYS)) {
+            const filename = key === 'applications' ? 'data.json' : value + '.json';
+            const data = readJsonFile(path.join(DATA_DIR, filename), null);
+            if (key === 'services_config' ? !data || Array.isArray(data) || typeof data !== 'object' : !Array.isArray(data)) {
+                throw new Error('发布数据格式错误：' + filename);
+            }
+        }
+        return; // 发布启动只验证，不创建或修复业务文件。
+    }
+    if (isMaintenance(runtime)) return;
     if (!fs.existsSync(DB_FILE)) {
         fs.writeFileSync(DB_FILE, JSON.stringify([]));
     }
@@ -169,6 +193,7 @@ async function readJsonStore(key, fallback) {
 }
 
 async function writeJsonStore(key, data) {
+    if (isMaintenance(runtime)) throw new Error('维护期间禁止业务写入');
     if (!USE_POSTGRES) {
         switch (key) {
             case JSON_KEYS.users:
@@ -251,7 +276,7 @@ async function readCaseCategoriesDB() {
             const data = await readJsonStore(JSON_KEYS.case_categories, null);
             if (Array.isArray(data) && data.length) return data;
             // 若为空则写入默认分类并返回
-            await writeJsonStore(JSON_KEYS.case_categories, defaults);
+            if (!runtime.release && !isMaintenance(runtime)) await writeJsonStore(JSON_KEYS.case_categories, defaults);
             return defaults;
         },
         10 * 60 * 1000
@@ -301,7 +326,7 @@ async function readMedicalOrdersDB() {
         const result = await query('SELECT data FROM json_store WHERE key = $1', [JSON_KEYS.medical_orders]);
         raw = result.rows.length ? result.rows[0].data : [];
     } else {
-        raw = fs.existsSync(MEDICAL_ORDERS_FILE) ? fs.readFileSync(MEDICAL_ORDERS_FILE, 'utf8') : [];
+        raw = runtime.release ? readJsonFile(MEDICAL_ORDERS_FILE, null) : fs.existsSync(MEDICAL_ORDERS_FILE) ? fs.readFileSync(MEDICAL_ORDERS_FILE, 'utf8') : [];
     }
     const orders = typeof raw === 'string' ? JSON.parse(raw) : raw;
     if (!Array.isArray(orders)) throw new Error('医疗订单存储格式无效');
@@ -313,6 +338,8 @@ let medicalMutationQueue = Promise.resolve();
 // 回调必须同步，网络请求放在事务外；所有订单变更共用此入口。
 function mutateMedicalOrdersDB(change) {
     const work = async () => {
+        if (isMaintenance(runtime)) throw new Error('维护期间禁止订单写入');
+        if (runtime.release && !USE_POSTGRES) readJsonFile(MEDICAL_ORDERS_FILE, null);
         if (USE_POSTGRES) {
             return withTransaction(async client => {
                 await client.query("INSERT INTO json_store (key, data) VALUES ('medical_orders', '[]'::jsonb) ON CONFLICT (key) DO NOTHING");
@@ -336,9 +363,7 @@ function mutateMedicalOrdersDB(change) {
         const value = change(orders);
         if (value && typeof value.then === 'function') throw new Error('订单变更回调不能包含异步操作');
         if (before !== JSON.stringify(orders)) {
-            const temporary = MEDICAL_ORDERS_FILE + '.tmp';
-            fs.writeFileSync(temporary, JSON.stringify(orders, null, 2));
-            fs.renameSync(temporary, MEDICAL_ORDERS_FILE);
+            atomicJson(MEDICAL_ORDERS_FILE, orders);
         }
         return value;
     };

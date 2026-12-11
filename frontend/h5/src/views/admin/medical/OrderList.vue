@@ -21,7 +21,7 @@
     <div class="stats-row">
       <div class="stat-card">
         <span class="stat-value">{{ stats.pending }}</span>
-        <span class="stat-label">待接单</span>
+        <span class="stat-label">待配送</span>
       </div>
       <div class="stat-card">
         <span class="stat-value">{{ stats.delivering }}</span>
@@ -29,7 +29,7 @@
       </div>
       <div class="stat-card">
         <span class="stat-value">{{ stats.exception }}</span>
-        <span class="stat-label">异常</span>
+        <span class="stat-label">含异常记录</span>
       </div>
       <div class="stat-card">
         <span class="stat-value">{{ stats.today }}</span>
@@ -56,6 +56,7 @@
                 <span class="arrow">→</span>
                 <span class="to">{{ order.receiver?.name || order.receiver_name }} · {{ order.route?.arrival_name || order.delivery_pad_name || '送达点' }}</span>
               </div>
+              <div v-if="order.exception_info || order.logistics?.exception_info" class="exception-note">异常提示：{{ order.exception_info?.label || order.logistics?.exception_info?.label }}</div>
               <div class="meta-line">
                 <span>{{ order.item?.type_label || order.item_type_label || order.item_type }}</span>
                 <span>{{ order.urgency_label || order.urgency }}</span>
@@ -68,14 +69,11 @@
         <van-cell :border="false">
           <template #title>
             <div class="order-actions">
-              <van-button v-if="order.status === 'pending'" type="primary" size="small" @click="handleAccept(order)">确认订单</van-button>
               <van-button v-if="canRetry(order)" type="warning" size="small" @click="handleRetry(order)">重试推送</van-button>
               <van-button v-if="canCancel(order)" type="danger" size="small" plain @click="handleCancel(order)">取消订单</van-button>
-              <van-button v-if="order.status === 'accepted' && !order.logistics" type="primary" size="small" @click="handlePickup(order)">标记取件</van-button>
-              <van-button v-if="order.status === 'pickup' && !order.logistics" type="primary" size="small" @click="handleDeliver(order)">开始配送</van-button>
-              <van-button v-if="order.status === 'delivering' && !order.logistics" type="success" size="small" @click="handleDelivered(order)">已送达</van-button>
-              <van-button v-if="order.status === 'delivered' && !order.logistics" type="success" size="small" @click="handleComplete(order)">确认完成</van-button>
-              <van-button v-if="['pending','accepted','pickup','delivering','delivered'].includes(order.status)" type="danger" size="small" plain @click="handleException(order)">异常</van-button>
+              <van-button v-if="order.status === 'pending' && !order.logistics" type="primary" size="small" @click="handleDeliver(order)">开始配送</van-button>
+              <van-button v-if="order.status === 'delivering' && !order.logistics" type="success" size="small" @click="handleComplete(order)">配送完成</van-button>
+              <van-button v-if="['pending','delivering'].includes(order.status)" type="danger" size="small" plain @click="handleException(order)">标记异常</van-button>
               <van-button size="small" plain @click="showDetail(order)">详情</van-button>
             </div>
           </template>
@@ -124,14 +122,11 @@
         </van-cell-group>
 
         <div class="detail-actions">
-          <van-button v-if="currentOrder.status === 'pending'" type="primary" block @click="handleAccept(currentOrder); detailVisible = false;">确认订单</van-button>
           <van-button v-if="canRetry(currentOrder)" type="warning" block @click="handleRetry(currentOrder)">重试推送</van-button>
           <van-button v-if="canCancel(currentOrder)" type="danger" block @click="handleCancel(currentOrder)">取消订单</van-button>
-          <van-button v-if="currentOrder.status === 'accepted' && !currentOrder.logistics" type="primary" block @click="handlePickup(currentOrder); detailVisible = false;">标记取件</van-button>
-          <van-button v-if="currentOrder.status === 'pickup' && !currentOrder.logistics" type="primary" block @click="handleDeliver(currentOrder); detailVisible = false;">开始配送</van-button>
-          <van-button v-if="currentOrder.status === 'delivering' && !currentOrder.logistics" type="success" block @click="handleDelivered(currentOrder); detailVisible = false;">已送达</van-button>
-          <van-button v-if="currentOrder.status === 'delivered' && !currentOrder.logistics" type="success" block @click="handleComplete(currentOrder); detailVisible = false;">确认完成</van-button>
-          <van-button v-if="['pending','accepted','pickup','delivering','delivered'].includes(currentOrder.status)" type="danger" plain block @click="handleException(currentOrder)">标记异常</van-button>
+          <van-button v-if="currentOrder.status === 'pending' && !currentOrder.logistics" type="primary" block @click="handleDeliver(currentOrder); detailVisible = false;">开始配送</van-button>
+          <van-button v-if="currentOrder.status === 'delivering' && !currentOrder.logistics" type="success" block @click="handleComplete(currentOrder); detailVisible = false;">配送完成</van-button>
+          <van-button v-if="['pending','delivering'].includes(currentOrder.status)" type="danger" plain block @click="handleException(currentOrder)">标记异常</van-button>
         </div>
       </div>
     </van-popup>
@@ -152,37 +147,14 @@ import DataToolbar from '../components/DataToolbar.vue'
 
 const statusOptions = [
   { text: '全部状态', value: '' },
-  { text: '待接单', value: 'pending' },
-  { text: '已确认', value: 'accepted' },
-  { text: '待取件', value: 'pickup' },
+  { text: '待配送', value: 'pending' },
   { text: '配送中', value: 'delivering' },
-  { text: '已送达', value: 'delivered' },
   { text: '已完成', value: 'completed' },
-  { text: '已取消', value: 'cancelled' },
-  { text: '异常', value: 'exception' }
+  { text: '已取消', value: 'cancelled' }
 ]
 
-const statusMap = {
-  pending: '待接单',
-  accepted: '已确认',
-  pickup: '待取件',
-  delivering: '配送中',
-  delivered: '已送达',
-  completed: '已完成',
-  cancelled: '已取消',
-  exception: '异常'
-}
-
-const statusTypeMap = {
-  pending: 'warning',
-  accepted: 'primary',
-  pickup: 'primary',
-  delivering: 'primary',
-  delivered: 'success',
-  completed: 'success',
-  cancelled: 'default',
-  exception: 'danger'
-}
+const statusMap = { pending: '待配送', delivering: '配送中', completed: '已完成', cancelled: '已取消' }
+const statusTypeMap = { pending: 'warning', delivering: 'primary', completed: 'success', cancelled: 'default' }
 
 const filters = reactive({ status: '', keyword: '' })
 const orders = ref([])
@@ -267,8 +239,8 @@ const computeStats = () => {
   const day = time => new Date(time).toLocaleDateString('zh-CN', { timeZone: 'Asia/Shanghai' })
   const today = day(Date.now())
   stats.pending = orders.value.filter(o => o.status === 'pending').length
-  stats.delivering = orders.value.filter(o => ['accepted', 'pickup', 'delivering'].includes(o.status)).length
-  stats.exception = orders.value.filter(o => o.status === 'exception').length
+  stats.delivering = orders.value.filter(o => o.status === 'delivering').length
+  stats.exception = orders.value.filter(o => o.exception_info || o.logistics?.exception_info).length
   stats.today = orders.value.filter(o => o.created_at && day(o.created_at) === today).length
 }
 
@@ -296,8 +268,8 @@ const showDetail = (order) => {
   void refreshDetail(true)
 }
 
-const canRetry = order => ['accepted', 'pickup'].includes(order.status) && !order.logistics?.cancel_pending && ['failed', 'rejected'].includes(order.logistics?.push_status)
-const canCancel = order => ['pending', 'accepted', 'pickup'].includes(order.status) && !order.logistics?.cancel_pending && (!order.logistics?.platform_status || order.logistics.platform_status === '待配送')
+const canRetry = order => order.status === 'pending' && !order.logistics?.cancel_pending && ['failed', 'rejected'].includes(order.logistics?.push_status)
+const canCancel = order => order.status === 'pending' && !order.logistics?.cancel_pending && (!order.logistics?.platform_status || order.logistics.platform_status === '待配送')
 
 const performAction = async (order, action, message, body) => {
   if (busyOrders.has(order.id)) return
@@ -322,11 +294,8 @@ const performAction = async (order, action, message, body) => {
   }
 }
 
-const handleAccept = order => performAction(order, 'accept', '订单已确认')
 const handleRetry = order => performAction(order, 'logistics/retry', '推送成功')
-const handlePickup = order => performAction(order, 'pickup', '已标记取件')
 const handleDeliver = order => performAction(order, 'deliver', '开始配送')
-const handleDelivered = order => performAction(order, 'delivered', '已送达')
 const handleComplete = order => performAction(order, 'complete', '已完成')
 const handleCancel = async (order) => {
   try {
@@ -425,6 +394,7 @@ onBeforeUnmount(() => {
   color: var(--accent-color, #0071e3);
 }
 
+.exception-note { color: var(--danger-color, #ee0a24); font-size: 12px; margin-bottom: 6px; }
 .meta-line {
   display: flex;
   gap: 10px;

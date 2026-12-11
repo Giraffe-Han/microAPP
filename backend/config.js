@@ -16,9 +16,11 @@ const LEGACY_DEFAULT_JWT_SECRET = 'change-this-to-random-string-in-production';
 function resolveJwtSecret() {
   const fromEnv = process.env.JWT_SECRET;
   if (fromEnv && fromEnv !== LEGACY_DEFAULT_JWT_SECRET) {
+    if (process.env.RELEASE_MODE === '1' && (fromEnv.length < 32 || new Set(fromEnv).size < 12 || /change-this|example|replace|changeme/i.test(fromEnv))) throw new Error('发布 JWT_SECRET 未达到强随机密钥要求');
     return { secret: fromEnv, source: 'env' };
   }
 
+  if (process.env.RELEASE_MODE === '1') throw new Error('发布模式必须显式配置强 JWT_SECRET');
   const secretFile = process.env.JWT_SECRET_FILE || path.join(__dirname, '.jwt-secret');
   try {
     if (fs.existsSync(secretFile)) {
@@ -128,7 +130,7 @@ const config = {
 
   // 文件上传配置
   upload: {
-    dir: process.env.UPLOAD_DIR || './uploads',
+    dir: require('./runtimePaths').resolvePaths().UPLOAD_DIR,
     maxSize: parseInt(process.env.MAX_FILE_SIZE) || 50 * 1024 * 1024, // 50MB
     allowedTypes: (process.env.ALLOWED_FILE_TYPES || 'image/jpeg,image/png,image/gif,video/mp4').split(',')
   },
@@ -172,7 +174,7 @@ function validateConfig() {
     try { url = new URL(config.logistics.baseUrl); } catch { throw new Error('启用物流对接时必须配置 LOGISTICS_BASE_URL'); }
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('物流地址必须为不含凭据和查询参数的 HTTP/HTTPS 地址');
     if (!config.logistics.sourceSystem.trim()) throw new Error('启用物流对接时必须配置 LOGISTICS_SOURCE_SYSTEM');
-    if (url.protocol === 'http:') warnings.push('物流接口使用 HTTP 无鉴权，仅适合受控联调；上线前需确认 HTTPS 和鉴权。');
+    if (url.protocol === 'http:') warnings.push('物流接口按当前文档使用 HTTP 无鉴权，配送信息存在明文传输风险；请限制访问并按平台通知升级 HTTPS 和签名。');
   }
 
   if (config.server.env === 'production') {

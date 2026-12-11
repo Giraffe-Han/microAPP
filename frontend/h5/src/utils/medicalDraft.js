@@ -1,7 +1,7 @@
 // 会话内草稿按账号隔离；只保留表单白名单和已上传图片地址。
 export const DRAFT_KEY = 'medicalOrderDraft'
 export const DRAFT_TTL = 30 * 60 * 1000
-const textKeys = ['sender_name', 'sender_phone', 'sender_org', 'receiver_name', 'receiver_phone', 'receiver_org', 'departure_pad_id', 'arrival_pad_id', 'item_type', 'item_unit', 'item_description', 'urgency']
+const textKeys = ['sender_name', 'sender_phone', 'sender_org', 'receiver_name', 'receiver_phone', 'receiver_org', 'departure_pad_id', 'arrival_pad_id', 'start_site_no', 'end_site_no', 'item_type', 'item_unit', 'item_description', 'urgency']
 export function draftFields(form = {}) {
   const data = {}
   for (const key of textKeys) if (typeof form[key] === 'string') data[key] = form[key].slice(0, 2000)

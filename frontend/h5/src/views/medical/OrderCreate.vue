@@ -21,7 +21,10 @@
             <p v-if="arrivalPad" class="pad-address">{{ arrivalPad.address || '已选择目的地' }}</p>
           </div>
         </div>
-        <p class="route-note">配送安排需后台确认，站点组合以实际可用航线为准</p>
+        <p v-if="deliveryMode === 'platform' && routesLoading" class="field-hint">正在查询可达目的地…</p>
+        <p v-else-if="deliveryMode === 'platform' && routesError" class="inline-error">{{ routesError }} <button type="button" class="text-button" @click="loadRouteEnds">重新加载</button></p>
+        <p v-else-if="deliveryMode === 'platform' && form.start_site_no && !routeEnds.length" class="field-hint">该起送点暂无可用配送线路，请更换起送点</p>
+        <p class="route-note">{{ deliveryMode === 'platform' ? '先选起送点，再选可达目的地，系统自动匹配航线。下单后自动推送物流平台，实际配送安排以配送方为准' : '物流对接未启用，使用本地起降场下单，配送安排请联系管理员' }}</p>
       </section>
 
       <section ref="senderSection" class="form-card">
@@ -75,7 +78,7 @@
 
       <div class="submit-section" :style="keyboardOffset ? { bottom: keyboardOffset + 'px' } : undefined">
         <div class="estimate-summary"><span>预估配送时长</span><strong>{{ estimating ? '计算中…' : estimate ? `约 ${estimate.estimated_minutes} 分钟` : '待选择地点' }}</strong><small>仅供参考，不承诺送达时间</small></div>
-        <van-button type="primary" round native-type="button" @click="manualSubmit" :loading="submitting" :disabled="uploading" class="submit-button">{{ uploading ? '照片上传中' : '确认下单' }}</van-button>
+        <van-button type="primary" round native-type="button" @click="manualSubmit" :loading="submitting" :disabled="uploading || (deliveryMode === 'platform' && (routesLoading || !!routesError || !selectedRoute))" class="submit-button">{{ uploading ? '照片上传中' : '确认下单' }}</van-button>
       </div>
     </van-form>
 
@@ -86,8 +89,12 @@
     </div></van-action-sheet>
     <van-action-sheet v-model:show="showPadPicker" :title="padPickerTitle"><div class="selection-list">
       <p class="picker-tip">仅列出可用起降场，不支持任意地址配送</p>
-      <van-cell v-for="pad in pads" :key="pad.id" :title="pad.name" :label="isDisabledPad(pad) ? '不能与另一端选择同一站点' : pad.address" is-link @click="onPadSelected(pad)" :class="{ 'disabled-pad': isDisabledPad(pad) }" />
-      <van-empty v-if="!pads.length" description="暂无可用站点，请联系平台" />
+      <van-loading v-if="padTarget === 'arrival' && routesLoading">正在查询可达目的地…</van-loading>
+      <template v-else>
+        <p v-if="padTarget === 'arrival' && routesError" class="inline-error">{{ routesError }} <button type="button" class="text-button" @click="loadRouteEnds">重新加载</button></p>
+        <van-cell v-for="pad in pickerPads" :key="pad.id" :title="pad.name" :label="isDisabledPad(pad) ? '不能与另一端选择同一站点' : pad.address" is-link @click="onPadSelected(pad)" :class="{ 'disabled-pad': isDisabledPad(pad) }" />
+        <van-empty v-if="!pickerPads.length && !routesError" :description="padTarget === 'arrival' && deliveryMode === 'platform' ? '该起送点暂无可用配送线路' : '暂无可用站点，请联系平台'" />
+      </template>
     </div></van-action-sheet>
     <van-popup v-model:show="showTypePicker" position="bottom" round><van-picker :columns="typeColumns" @confirm="onTypeConfirm" @cancel="showTypePicker = false" title="选择物品类型" /></van-popup>
     <van-popup v-model:show="showUnitPicker" position="bottom" round><van-picker :columns="unitColumns" @confirm="onUnitConfirm" @cancel="showUnitPicker = false" title="选择单位" /></van-popup>
@@ -110,7 +117,7 @@ const store = useMedicalStore()
 const formRef = ref(null)
 const senderSection = ref(null)
 const receiverSection = ref(null)
-const form = reactive({ sender_name: '', sender_phone: '', sender_org: '', receiver_name: '', receiver_phone: '', receiver_org: '', departure_pad_id: '', arrival_pad_id: '', item_type: '', item_quantity: '', item_unit: '', temp_requirements: [], item_images: [], item_description: '', urgency: 'normal' })
+const form = reactive({ sender_name: '', sender_phone: '', sender_org: '', receiver_name: '', receiver_phone: '', receiver_org: '', departure_pad_id: '', arrival_pad_id: '', start_site_no: '', end_site_no: '', route_no: '', direction: '', item_type: '', item_quantity: '', item_unit: '', temp_requirements: [], item_images: [], item_description: '', urgency: 'normal' })
 const initializing = ref(true)
 const loadError = ref('')
 const senderExpanded = ref(false)
@@ -124,8 +131,19 @@ const estimating = ref(false)
 const keyboardOffset = ref(0)
 const contacts = computed(() => store.contacts)
 const pads = computed(() => store.pads.filter(p => p.enabled !== false))
-const departurePad = computed(() => pads.value.find(p => p.id === form.departure_pad_id))
-const arrivalPad = computed(() => pads.value.find(p => p.id === form.arrival_pad_id))
+const deliveryMode = ref('local')
+const platformSites = ref([])
+const routeEnds = ref([])
+const routesLoading = ref(false)
+const routesError = ref('')
+const sitePad = site => ({ id: site.siteNo, name: site.name, address: site.region || '' })
+const departureSites = computed(() => deliveryMode.value === 'platform' ? platformSites.value.map(sitePad) : pads.value)
+const arrivalSites = computed(() => deliveryMode.value === 'platform' ? routeEnds.value.map(end => sitePad(end.site)) : pads.value)
+const departureId = computed(() => deliveryMode.value === 'platform' ? form.start_site_no : form.departure_pad_id)
+const arrivalId = computed(() => deliveryMode.value === 'platform' ? form.end_site_no : form.arrival_pad_id)
+const departurePad = computed(() => departureSites.value.find(p => p.id === departureId.value))
+const arrivalPad = computed(() => arrivalSites.value.find(p => p.id === arrivalId.value))
+const selectedRoute = computed(() => routeEnds.value.find(end => end.site.siteNo === form.end_site_no)?.routes?.[0])
 const departureName = computed(() => departurePad.value?.name || '')
 const arrivalName = computed(() => arrivalPad.value?.name || '')
 const showContactPicker = ref(false)
@@ -135,6 +153,7 @@ const showUnitPicker = ref(false)
 const contactTarget = ref('receiver')
 const padTarget = ref('departure')
 const padPickerTitle = computed(() => padTarget.value === 'departure' ? '选择起送点' : '选择目的地')
+const pickerPads = computed(() => padTarget.value === 'departure' ? departureSites.value : arrivalSites.value)
 const typeColumns = [{ text: '血液制品', value: 'blood' }, { text: '检验样本', value: 'sample' }, { text: '药品制剂', value: 'medicine' }, { text: '医疗器械', value: 'equipment' }, { text: '其他', value: 'other' }]
 const unitColumns = ['件', '箱', '袋', '盒', '支', '瓶', '份'].map(v => ({ text: v, value: v }))
 const tempOptions = [{ text: '常温', value: 'normal' }, { text: '冷藏', value: 'refrigerated' }, { text: '冷冻', value: 'frozen' }, { text: '避光', value: 'lightproof' }]
@@ -148,11 +167,52 @@ let disposed = false
 let draftReady = false
 let submitted = false
 let estimateSequence = 0
+let routesSequence = 0
+let initializeSequence = 0
+function sameAccount() {
+  try { return String(JSON.parse(localStorage.getItem('user') || 'null')?.id || '') === userId } catch { return false }
+}
+function syncSelectedRoute() {
+  form.route_no = selectedRoute.value?.routeNo || ''
+  form.direction = selectedRoute.value?.direction || ''
+}
+async function loadRouteEnds() {
+  const sequence = ++routesSequence
+  const start = form.start_site_no
+  routesError.value = ''
+  routeEnds.value = []
+  form.route_no = ''; form.direction = ''
+  estimate.value = null
+  routesLoading.value = false
+  if (deliveryMode.value !== 'platform' || !start) return
+  routesLoading.value = true
+  try {
+    const res = await axios.get('/api/medical/delivery/ends', { params: { start_site_no: start }, timeout: 15000 })
+    if (disposed || sequence !== routesSequence || start !== form.start_site_no || !sameAccount()) return
+    if (!res.data?.success || !Array.isArray(res.data.data?.ends)) throw new Error('配送线路暂未加载成功')
+    routeEnds.value = res.data.data.ends
+    if (!arrivalSites.value.some(p => p.id === form.end_site_no)) form.end_site_no = ''
+    syncSelectedRoute()
+  } catch (e) {
+    if (!disposed && sequence === routesSequence && sameAccount()) {
+      form.end_site_no = ''
+      routesError.value = e.response?.data?.message || e.message || '配送线路加载失败，请重试'
+    }
+  } finally { if (sequence === routesSequence) routesLoading.value = false }
+}
+watch(() => form.start_site_no, () => {
+  if (initializing.value || deliveryMode.value !== 'platform') return
+  form.end_site_no = ''
+  void loadRouteEnds()
+}, { flush: 'sync' })
+watch(() => form.end_site_no, syncSelectedRoute, { flush: 'sync' })
 function maskPhone(phone) { return String(phone || '').replace(/^(\d{3})\d{4}(\d{4})$/, '$1****$2') }
 function onTypeConfirm({ selectedOptions }) { form.item_type = selectedOptions[0]?.value || ''; showTypePicker.value = false }
 function onUnitConfirm({ selectedOptions }) { form.item_unit = selectedOptions[0]?.value || ''; showUnitPicker.value = false }
 
 async function initialize() {
+  const sequence = ++initializeSequence
+  ++routesSequence
   initializing.value = true
   loadError.value = ''
   draftReady = false
@@ -161,13 +221,17 @@ async function initialize() {
     // 使用当前账号的新响应，不能复用上个账号的 Pinia 缓存。
     const [certRes, padsRes, contactsRes] = await Promise.all([
       axios.get('/api/medical/certification/status', { timeout: 15000 }),
-      axios.get('/api/medical/pads', { timeout: 15000 }),
+      axios.get('/api/medical/delivery/sites', { timeout: 15000 }),
       axios.get('/api/medical/contacts', { timeout: 15000 })
     ])
-    if (disposed) return
-    if (!certRes.data?.success || !padsRes.data?.success || !contactsRes.data?.success) throw new Error('下单信息暂未加载成功')
+    if (disposed || sequence !== initializeSequence || !sameAccount()) return
+    if (!certRes.data?.success || !padsRes.data?.success || !contactsRes.data?.success ||
+      !['platform', 'local'].includes(padsRes.data.data?.mode) || !Array.isArray(padsRes.data.data?.sites)) throw new Error('下单信息暂未加载成功')
     store.certification = certRes.data.data
-    store.pads = padsRes.data.data || []
+    deliveryMode.value = padsRes.data.data.mode
+    platformSites.value = deliveryMode.value === 'platform' ? padsRes.data.data.sites : []
+    store.pads = deliveryMode.value === 'local' ? padsRes.data.data.sites : []
+    routeEnds.value = []
     store.contacts = contactsRes.data.data || []
     if (!store.isApproved) {
       showFailToast('请先完成单位人员身份登记并通过审核')
@@ -189,10 +253,27 @@ async function initialize() {
     if (restored) {
       Object.assign(form, restored)
       let invalidPad = false
-      for (const key of ['departure_pad_id', 'arrival_pad_id']) {
-        if (form[key] && !pads.value.some(p => p.id === form[key])) { form[key] = ''; invalidPad = true }
+      if (deliveryMode.value === 'platform') {
+        // 旧本地站点 ID 不冒充平台编号；草稿和再次下单都重新取航线。
+        if (form.departure_pad_id || form.arrival_pad_id) invalidPad = true
+        form.departure_pad_id = ''; form.arrival_pad_id = ''
+        form.route_no = ''; form.direction = ''
+        if (form.start_site_no && !platformSites.value.some(s => s.siteNo === form.start_site_no)) {
+          form.start_site_no = ''; invalidPad = true
+        }
+        const oldEnd = form.end_site_no
+        if (form.start_site_no) await loadRouteEnds()
+        else form.end_site_no = ''
+        if (oldEnd && oldEnd !== form.end_site_no) invalidPad = true
+        if (disposed || sequence !== initializeSequence || !sameAccount()) return
+      } else {
+        if (form.start_site_no || form.end_site_no) invalidPad = true
+        form.start_site_no = ''; form.end_site_no = ''; form.route_no = ''; form.direction = ''
+        for (const key of ['departure_pad_id', 'arrival_pad_id']) {
+          if (form[key] && !pads.value.some(p => p.id === form[key])) { form[key] = ''; invalidPad = true }
+        }
+        if (form.departure_pad_id && form.departure_pad_id === form.arrival_pad_id) { form.arrival_pad_id = ''; invalidPad = true }
       }
-      if (form.departure_pad_id && form.departure_pad_id === form.arrival_pad_id) { form.arrival_pad_id = ''; invalidPad = true }
       if (!typeColumns.some(t => t.value === form.item_type)) form.item_type = ''
       if (!unitColumns.some(t => t.value === form.item_unit)) form.item_unit = ''
       if (!urgencyOptions.some(t => t.value === form.urgency)) form.urgency = 'normal'
@@ -203,9 +284,9 @@ async function initialize() {
     senderExpanded.value = !(form.sender_name && form.sender_phone && form.sender_org)
     draftReady = true
   } catch (e) {
-    if (!disposed) loadError.value = e.response?.data?.message || '下单信息加载失败，请重试'
+    if (!disposed && sequence === initializeSequence && sameAccount()) loadError.value = e.response?.data?.message || '下单信息加载失败，请重试'
   } finally {
-    initializing.value = false
+    if (sequence === initializeSequence) initializing.value = false
   }
 }
 function persistDraft() { if (draftReady && !submitted) saveMedicalDraft(userId, form) }
@@ -214,14 +295,18 @@ watch(itemImages, files => {
   form.item_images = files.filter(f => f.status === 'done' && f.uploadedUrl).map(f => f.uploadedUrl)
 }, { deep: true, flush: 'sync' })
 
-watch(() => [form.departure_pad_id, form.arrival_pad_id, form.urgency, form.temp_requirements.join(',')], async () => {
+watch(() => [departureId.value, arrivalId.value, form.route_no, form.direction, form.urgency, form.temp_requirements.join(',')], async () => {
   const sequence = ++estimateSequence
   estimate.value = null
   estimating.value = false
-  if (!form.departure_pad_id || !form.arrival_pad_id || !form.urgency) return
+  if (!departureId.value || !arrivalId.value || !form.urgency ||
+    (deliveryMode.value === 'platform' && (!form.route_no || !form.direction))) return
   estimating.value = true
   try {
-    const res = await axios.get('/api/medical/orders/estimate', { params: { departure_pad_id: form.departure_pad_id, arrival_pad_id: form.arrival_pad_id, urgency: form.urgency, temp_requirements: form.temp_requirements.join(',') }, timeout: 15000 })
+    const params = deliveryMode.value === 'platform'
+      ? { start_site_no: form.start_site_no, end_site_no: form.end_site_no, route_no: form.route_no, direction: form.direction }
+      : { departure_pad_id: form.departure_pad_id, arrival_pad_id: form.arrival_pad_id }
+    const res = await axios.get('/api/medical/orders/estimate', { params: { ...params, urgency: form.urgency, temp_requirements: form.temp_requirements.join(',') }, timeout: 15000 })
     if (!disposed && sequence === estimateSequence && res.data?.success) estimate.value = res.data.data
   } catch { /* 不把估算失败显示为送达承诺 */ }
   finally { if (sequence === estimateSequence) estimating.value = false }
@@ -237,9 +322,19 @@ function onContactSelected(c) {
   showContactPicker.value = false
 }
 function manageContacts() { persistDraft(); showContactPicker.value = false; router.push('/medical/contacts') }
-function openPadSelect(target) { padTarget.value = target; showPadPicker.value = true }
-function isDisabledPad(pad) { return pad.id === (padTarget.value === 'departure' ? form.arrival_pad_id : form.departure_pad_id) }
-function onPadSelected(pad) { if (!isDisabledPad(pad)) { form[padTarget.value === 'departure' ? 'departure_pad_id' : 'arrival_pad_id'] = pad.id; showPadPicker.value = false } }
+function openPadSelect(target) {
+  if (deliveryMode.value === 'platform' && target === 'arrival' && !form.start_site_no) { showToast('请先选择起送点'); return }
+  padTarget.value = target; showPadPicker.value = true
+}
+function isDisabledPad(pad) { return pad.id === (padTarget.value === 'departure' ? arrivalId.value : departureId.value) }
+function onPadSelected(pad) {
+  if (submitting.value || isDisabledPad(pad) || !pickerPads.value.some(p => p.id === pad.id)) return
+  const key = deliveryMode.value === 'platform'
+    ? (padTarget.value === 'departure' ? 'start_site_no' : 'end_site_no')
+    : (padTarget.value === 'departure' ? 'departure_pad_id' : 'arrival_pad_id')
+  form[key] = pad.id
+  showPadPicker.value = false
+}
 
 async function uploadFile(file) {
   file.status = 'uploading'
@@ -279,20 +374,29 @@ async function onFailed({ errors = [] } = {}) {
 async function onSubmit() {
   if (submitting.value || uploading.value) return
   if (hasFailedUpload.value || form.item_images.length < 1 || form.item_images.length > 3) { showFailToast('请上传1–3张有效物品照片'); return }
-  if (!departurePad.value || !arrivalPad.value || form.departure_pad_id === form.arrival_pad_id) { showFailToast('请重新选择有效且不同的起送点和目的地'); return }
+  if (!departurePad.value || !arrivalPad.value || departureId.value === arrivalId.value) { showFailToast('请重新选择有效且不同的起送点和目的地'); return }
+  if (deliveryMode.value === 'platform' && (routesLoading.value || routesError.value || !selectedRoute.value ||
+    form.route_no !== selectedRoute.value.routeNo || form.direction !== selectedRoute.value.direction)) { showFailToast('请先加载并选择可达目的地'); return }
+  if (!sameAccount()) { showFailToast('登录账号已变化，请重新进入下单页面'); return }
   submitting.value = true
   receiverNotCertified.value = false
   try {
     const res = await store.createOrder({ ...form, item_images: [...form.item_images], temp_requirements: [...form.temp_requirements] })
+    if (disposed || !sameAccount()) return
     if (!res?.success) throw new Error(res?.message || '下单失败')
     submitted = true
     clearMedicalDraft()
-    showSuccessToast('下单成功')
+    showSuccessToast(res.message || '订单已提交')
     router.replace('/medical/orders')
   } catch (e) {
+    if (disposed || !sameAccount()) return
     const msg = e.response?.data?.message || e.message || '下单失败'
     if (/收货人|收件人/.test(msg)) { receiverNotCertified.value = true; receiverExpanded.value = true }
     showFailToast(msg)
+    if (deliveryMode.value === 'platform' && /航线|起送点|目的地/.test(msg)) {
+      form.end_site_no = ''
+      await loadRouteEnds()
+    }
   } finally { submitting.value = false }
 }
 function updateKeyboardOffset() {
@@ -309,6 +413,8 @@ onBeforeUnmount(() => {
   persistDraft()
   disposed = true
   ++estimateSequence
+  ++routesSequence
+  ++initializeSequence
   window.removeEventListener('pagehide', persistDraft)
   window.visualViewport?.removeEventListener('resize', updateKeyboardOffset)
   window.visualViewport?.removeEventListener('scroll', updateKeyboardOffset)

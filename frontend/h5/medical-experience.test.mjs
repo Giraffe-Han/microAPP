@@ -161,7 +161,7 @@ test('首次提示按账号隔离，存储不可用不影响审核校验', async
 })
 test('已通过无成功提示，近期寄收订单隔离且最多五条，查看全部按标签跳转', async () => {
   const sent = Array.from({ length: 7 }, (_, id) => ({ id: 's' + id }))
-  const received = [{ id: 'r1', status: 'delivered' }]
+  const received = [{ id: 'r1', status: 'completed' }]
   const h = workbenchHarness(workbenchHttp('approved', sent, received))
   await h.reload()
   assert.equal(h.showRegistrationNotice.value, false)
@@ -244,10 +244,10 @@ function orderHarness(http = {}, browser = {}) {
   const calls = [], teardown = [], scope = effectScope()
   const store = { certification: null, pads: [], contacts: [], get isApproved() { return this.certification?.status === 'approved' }, createOrder: async data => { calls.push(data); return { success: true } } }
   const router = { replace: p => calls.push(p), push: p => calls.push(p) }
-  const context = vm.createContext({ ref, reactive, computed, watch, nextTick, onMounted: () => {}, onBeforeUnmount: fn => teardown.push(fn), useRouter: () => router, useRoute: () => ({ query: {} }), useMedicalStore: () => store, axios: http, window: browser, smartBack: () => {}, showSuccessToast: () => {}, showFailToast: msg => calls.push(msg), showToast: msg => calls.push(msg), localStorage, sessionStorage, ...draft, FormData, console })
+  const context = vm.createContext({ ref, reactive, computed, watch, nextTick, onMounted: () => {}, onBeforeUnmount: fn => teardown.push(fn), useRouter: () => router, useRoute: () => ({ query: {} }), useMedicalStore: () => store, axios: http, window: { removeEventListener() {}, ...browser }, smartBack: () => {}, showSuccessToast: msg => calls.push(msg), showFailToast: msg => calls.push(msg), showToast: msg => calls.push(msg), localStorage, sessionStorage, ...draft, FormData, console })
   const script = parse(orderSource).descriptor.scriptSetup.content.replace(/^import .*$/gm, '')
-  scope.run(() => new vm.Script(script + '\nglobalThis.exposed = { form, formRef, senderExpanded, receiverExpanded, manualSubmit, onFailed, itemImages, onItemImageUpload, retryUploads, initialize, estimate, estimating, persistDraft, manageContacts, keyboardOffset, updateKeyboardOffset, onSubmit, store };').runInContext(context))
-  return { ...context.exposed, calls, stop: () => { scope.stop() } }
+  scope.run(() => new vm.Script(script + '\nglobalThis.exposed = { form, formRef, senderExpanded, receiverExpanded, manualSubmit, onFailed, itemImages, onItemImageUpload, retryUploads, initialize, estimate, estimating, persistDraft, manageContacts, keyboardOffset, updateKeyboardOffset, onSubmit, store, deliveryMode, platformSites, routeEnds, routesLoading, routesError, departureSites, arrivalSites, pickerPads, selectedRoute, openPadSelect, onPadSelected, loadRouteEnds };').runInContext(context))
+  return { ...context.exposed, calls, stop: () => { scope.stop() }, unmount: () => { teardown.forEach(fn => fn()); scope.stop() } }
 }
 function routerHarness(http = {}) {
   let guard
@@ -289,16 +289,78 @@ test('实际 SSO 守卫登录回下单，失败回登录时仍保留医疗目标
 })
 function deferred() { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b }); return { promise, resolve, reject } }
 function initialHttp(certStatus = 'approved') {
-  return { get: async url => ({ data: { success: true, data: url.endsWith('/status') ? { status: certStatus, real_name: '测试寄件人', phone: '13900000001', org_name: '测试单位' } : url.endsWith('/pads') ? [{ id: 'p1', name: '测试起送点', enabled: true }, { id: 'p2', name: '测试目的地', enabled: true }] : url.endsWith('/estimate') ? { estimated_minutes: 50 } : [] } }) }
+  return { get: async url => ({ data: { success: true, data: url.endsWith('/status') ? { status: certStatus, real_name: '测试寄件人', phone: '13900000001', org_name: '测试单位' } : url.endsWith('/delivery/sites') ? { mode: 'local', sites: [{ id: 'p1', name: '测试起送点', enabled: true }, { id: 'p2', name: '测试目的地', enabled: true }] } : url.endsWith('/estimate') ? { estimated_minutes: 50 } : [] } }) }
 }
 test('地点置顶、无已认证标签或固定送达承诺，页面 SFC 编译通过', () => {
   assert.ok(orderSource.indexOf('location-card') < orderSource.indexOf('senderSection'))
   assert.doesNotMatch(orderSource, /2小时内送达|1小时内送达|30分钟内送达|已认证/)
-  for (const path of ['medical/Index.vue', 'medical/OrderCreate.vue', 'medical/Certification.vue', 'medical/CertificationStatus.vue', 'admin/medical/CertificationList.vue', 'login/Index.vue', 'register/Index.vue', 'password/Index.vue']) {
+  for (const path of ['medical/Index.vue', 'medical/Orders.vue', 'medical/ReceivedOrders.vue', 'medical/OrderDetail.vue', 'medical/OrderCreate.vue', 'medical/Certification.vue', 'medical/CertificationStatus.vue', 'admin/medical/CertificationList.vue', 'admin/medical/OrderList.vue', 'login/Index.vue', 'register/Index.vue', 'password/Index.vue']) {
     const { descriptor, errors } = parse(readFileSync(new URL('./src/views/' + path, import.meta.url), 'utf8'))
     assert.equal(errors.length, 0)
     compileScript(descriptor, { id: path })
     assert.deepEqual(compileTemplate({ source: descriptor.template.content, filename: path, id: path }).errors, [])
+  }
+})
+test('寄件和收件页只提供四状态筛选，已确认不再作为主状态', () => {
+  for (const path of ['Orders.vue', 'ReceivedOrders.vue']) {
+    const source = readFileSync(new URL('./src/views/medical/' + path, import.meta.url), 'utf8')
+    const tabs = [...source.matchAll(/<van-tab title="([^"]*)" name="([^"]*)"/g)].map(match => [match[1], match[2]])
+    assert.deepEqual(tabs, [['全部', ''], ['待配送', 'pending'], ['配送中', 'delivering'], ['已完成', 'completed'], ['已取消', 'cancelled']])
+    assert.doesNotMatch(source, /已确认|待接单|待取件|已送达|status === 'exception'/)
+    assert.match(source, /order\.exception_info \|\| order\.logistics\?\.exception_info/)
+  }
+})
+test('签收入口仅已完成未签收订单出现，详情仍核对收件人身份', () => {
+  for (const path of ['OrderDetail.vue', 'ReceivedOrders.vue']) {
+    const source = readFileSync(new URL('./src/views/medical/' + path, import.meta.url), 'utf8')
+    const condition = source.match(/<van-button v-if="([^"]*)"[^>]*>确认签收<\/van-button>/)?.[1]
+    assert.ok(condition)
+    for (const status of ['pending', 'delivering', 'completed', 'cancelled']) {
+      for (const receipt_info of [null, { confirmed_at: '2026-12-07' }]) {
+        const evaluate = isReceiver => Boolean(vm.runInNewContext(condition, { order: { status, receipt_info }, isReceiver }))
+        assert.equal(evaluate(true), status === 'completed' && !receipt_info)
+        if (path === 'OrderDetail.vue') assert.equal(evaluate(false), false)
+      }
+    }
+  }
+})
+test('工作台待签收提示与异常提示独立，物流组件不再展示24小时自动完成', async () => {
+  const h = workbenchHarness(workbenchHttp())
+  await h.reload()
+  h.activeTab.value = 'received'
+  assert.equal(h.needsAttention({ status: 'completed' }), true)
+  assert.equal(h.needsAttention({ status: 'completed', receipt_info: { confirmed_at: '2026-12-07' } }), false)
+  assert.equal(h.needsAttention({ status: 'pending', exception_info: { type: 'WEATHER' } }), true)
+  assert.equal(h.needsAttention({ status: 'delivering', logistics: { exception_info: { type: 'LOGISTICS' } } }), true)
+  h.activeTab.value = 'sent'
+  assert.equal(h.needsAttention({ status: 'completed' }), false)
+  h.stop()
+  const source = readFileSync(new URL('./src/components/MedicalLogisticsInfo.vue', import.meta.url), 'utf8')
+  assert.doesNotMatch(source, /auto_complete_hours|24小时|等待签收后完成/)
+  assert.match(source, /配送完成与收件人签收分别记录/)
+  const { descriptor, errors } = parse(source)
+  assert.deepEqual(errors, [])
+  compileScript(descriptor, { id: 'logistics-info' })
+  assert.deepEqual(compileTemplate({ source: descriptor.template.content, filename: 'MedicalLogisticsInfo.vue', id: 'logistics-info' }).errors, [])
+})
+test('下单说明不再要求后台确认，成功提示区分自动推送与开关关闭', async () => {
+  assert.match(orderSource, /下单后自动推送物流平台/)
+  assert.doesNotMatch(orderSource, /配送安排需后台确认/)
+  for (const message of ['订单已提交，系统正在推送物流平台', '订单已提交（物流对接未启用）']) {
+    const h = orderHarness(initialHttp())
+    await h.initialize()
+    h.store.createOrder = async () => ({ success: true, message })
+    h.form.departure_pad_id = 'p1'
+    h.form.arrival_pad_id = 'p2'
+    h.form.receiver_name = '测试收件人'
+    h.form.receiver_phone = '13900000002'
+    h.form.receiver_org = '测试单位'
+    h.itemImages.value = [{ status: 'done', uploadedUrl: '/uploads/test.jpg' }]
+    await h.onSubmit()
+    assert.ok(h.calls.includes(message))
+    assert.ok(h.calls.includes('/medical/orders'))
+    assert.equal(sessionStorage.getItem(draft.DRAFT_KEY), null)
+    h.stop()
   }
 })
 test('底栏按钮不占满整行，窄屏估算区保留空间且键盘留白同步', () => {
@@ -412,4 +474,171 @@ test('恢复失效站点要求重选，提交成功后删除草稿', async () =>
   assert.equal(sessionStorage.getItem(draft.DRAFT_KEY), null)
   assert.ok(h.calls.includes('/medical/orders'))
   h.stop()
+})
+
+const testSites = [{ siteNo: '02', name: '平台起点甲', region: '测试区域' }, { siteNo: '03', name: '平台起点乙' }]
+function testEnds(start = '02', direction = 'FORWARD') {
+  return { startSite: testSites.find(s => s.siteNo === start), ends: [{ site: { siteNo: '08', name: '平台目的地' }, routes: [
+    { routeNo: '022', direction, lengthM: 4475.33 }, { routeNo: '023', direction, lengthM: 5000 }
+  ] }] }
+}
+function platformHttp(routeLoader = async options => ({ data: { success: true, data: testEnds(options.params.start_site_no) } })) {
+  const requests = []
+  return { requests, get: async (url, options = {}) => {
+    requests.push({ url, options })
+    if (url.endsWith('/delivery/sites')) return { data: { success: true, data: { mode: 'platform', sites: testSites } } }
+    if (url.endsWith('/delivery/ends')) return routeLoader(options)
+    return initialHttp().get(url)
+  } }
+}
+async function settle() { await nextTick(); await new Promise(setImmediate) }
+async function selectPlatformPair(h) {
+  h.openPadSelect('departure'); h.onPadSelected(h.pickerPads.value[0]); await settle()
+  h.openPadSelect('arrival'); h.onPadSelected(h.pickerPads.value[0]); await settle()
+}
+
+test('平台下单先选起点再选可达目的地，默认第一条航线且不让用户选择编号或方向', async () => {
+  const http = platformHttp(), h = orderHarness(http)
+  await h.initialize()
+  assert.equal(h.deliveryMode.value, 'platform')
+  assert.equal(h.store.pads.length, 0)
+  h.openPadSelect('arrival')
+  assert.ok(h.calls.includes('请先选择起送点'))
+  await selectPlatformPair(h)
+  assert.equal(h.form.start_site_no, '02')
+  assert.equal(h.form.end_site_no, '08')
+  assert.equal(h.form.route_no, '022')
+  assert.equal(h.form.direction, 'FORWARD')
+  assert.deepEqual(Array.from(h.arrivalSites.value, p => p.id), ['08'])
+  assert.equal(http.requests.find(r => r.url.endsWith('/delivery/ends')).options.params.start_site_no, '02')
+  h.itemImages.value = [{ status: 'done', uploadedUrl: '/uploads/test.jpg' }]
+  await h.onSubmit()
+  const submitted = h.calls.find(c => typeof c === 'object' && c.route_no)
+  assert.equal(submitted.route_no, '022')
+  assert.equal(submitted.departure_pad_id, '')
+  const template = parse(orderSource).descriptor.template.content
+  assert.doesNotMatch(template, /label="航线编号"|label="方向"|showRoutePicker/)
+  h.stop()
+})
+
+test('切换起点同步清除目的地及旧航线，不允许选不在可达列表的地点', async () => {
+  const h = orderHarness(platformHttp())
+  await h.initialize(); await selectPlatformPair(h)
+  h.openPadSelect('departure'); h.onPadSelected(h.pickerPads.value[1])
+  assert.equal(h.form.start_site_no, '03')
+  assert.equal(h.form.end_site_no, '')
+  assert.equal(h.form.route_no, '')
+  assert.equal(h.arrivalSites.value.length, 0)
+  assert.equal(h.estimate.value, null)
+  await settle()
+  h.openPadSelect('arrival'); h.onPadSelected({ id: 'not-reachable' })
+  assert.equal(h.form.end_site_no, '')
+  h.onPadSelected(h.pickerPads.value[0])
+  assert.equal(h.form.end_site_no, '08')
+  h.stop()
+})
+
+test('旧起点的晚到航线响应不能覆盖新起点，反向值原样带入', async () => {
+  const gates = []
+  const h = orderHarness(platformHttp(() => { const gate = deferred(); gates.push(gate); return gate.promise }))
+  await h.initialize()
+  h.form.start_site_no = '02'
+  h.form.start_site_no = '03'
+  assert.equal(gates.length, 2)
+  gates[1].resolve({ data: { success: true, data: testEnds('03', 'REVERSE') } }); await settle()
+  h.form.end_site_no = '08'
+  assert.equal(h.form.direction, 'REVERSE')
+  gates[0].resolve({ data: { success: true, data: { ...testEnds('02'), ends: [] } } }); await settle()
+  assert.equal(h.arrivalSites.value.length, 1)
+  assert.equal(h.form.route_no, '022')
+  assert.equal(h.form.direction, 'REVERSE')
+  h.stop()
+})
+
+test('航线空列表或网络失败阻断平台下单，重试加载不回退本地站点', async () => {
+  let reply = { data: { success: true, data: { startSite: testSites[0], ends: [] } } }
+  const h = orderHarness(platformHttp(async () => {
+    if (reply instanceof Error) throw reply
+    return reply
+  }))
+  await h.initialize()
+  h.form.start_site_no = '02'; await settle()
+  assert.equal(h.routesError.value, '')
+  assert.equal(h.arrivalSites.value.length, 0)
+  h.itemImages.value = [{ status: 'done', uploadedUrl: '/uploads/test.jpg' }]
+  await h.onSubmit()
+  assert.ok(!h.calls.some(c => typeof c === 'object'))
+  reply = new Error('模拟查询失败')
+  await h.loadRouteEnds()
+  assert.ok(h.routesError.value)
+  assert.equal(h.form.route_no, '')
+  reply = { data: { success: true, data: testEnds() } }
+  await h.loadRouteEnds()
+  assert.equal(h.routesError.value, '')
+  assert.equal(h.arrivalSites.value.length, 1)
+  assert.equal(h.store.pads.length, 0)
+  h.stop()
+})
+
+test('平台草稿恢复地点后重新查询航线，不保存过时航线编号', async () => {
+  draft.saveMedicalDraft('user-a', { start_site_no: '02', end_site_no: '08', route_no: 'old', direction: 'old', receiver_name: '草稿收件人' })
+  assert.equal(draft.loadMedicalDraft('user-a').route_no, undefined)
+  const http = platformHttp(), h = orderHarness(http)
+  await h.initialize()
+  assert.equal(h.form.start_site_no, '02')
+  assert.equal(h.form.end_site_no, '08')
+  assert.equal(h.form.route_no, '022')
+  assert.equal(h.form.receiver_name, '草稿收件人')
+  assert.equal(http.requests.filter(r => r.url.endsWith('/delivery/ends')).length, 1)
+  h.stop()
+})
+
+test('旧本地草稿或失效目的地保留联系人物品，要求重选而不按名称猜映射', async () => {
+  for (const fields of [
+    { departure_pad_id: '02', arrival_pad_id: '08' },
+    { start_site_no: '02', end_site_no: 'removed' },
+    { start_site_no: 'removed', end_site_no: '08' }
+  ]) {
+    draft.saveMedicalDraft('user-a', { ...fields, receiver_name: '保留联系人', item_quantity: '3' })
+    const h = orderHarness(platformHttp())
+    await h.initialize()
+    assert.equal(h.form.end_site_no, '')
+    assert.equal(h.form.departure_pad_id, '')
+    assert.equal(h.form.route_no, '')
+    assert.equal(h.form.receiver_name, '保留联系人')
+    assert.equal(h.form.item_quantity, '3')
+    assert.ok(h.calls.some(c => typeof c === 'string' && c.includes('失效')))
+    h.stop()
+  }
+})
+
+test('后端提示航线失效后刷新可达列表，清除目的地且不自动再次提交', async () => {
+  const http = platformHttp(), h = orderHarness(http)
+  await h.initialize(); await selectPlatformPair(h)
+  let submits = 0
+  h.store.createOrder = async () => { submits++; throw { response: { data: { message: '配送航线已失效，请重新选择' } } } }
+  h.itemImages.value = [{ status: 'done', uploadedUrl: '/uploads/test.jpg' }]
+  await h.onSubmit()
+  assert.equal(submits, 1)
+  assert.equal(h.form.end_site_no, '')
+  assert.equal(h.form.route_no, '')
+  assert.equal(http.requests.filter(r => r.url.endsWith('/delivery/ends')).length, 2)
+  assert.equal(h.form.item_images.length, 1)
+  h.stop()
+})
+
+test('卸载和切换账号后晚到航线响应不能恢复选择，也不能提交旧账号草稿', async () => {
+  for (const unmount of [false, true]) {
+    draft.clearMedicalDraft()
+    const gate = deferred()
+    const h = orderHarness(platformHttp(() => gate.promise))
+    await h.initialize()
+    h.form.start_site_no = '02'
+    if (unmount) h.unmount()
+    else localStorage.setItem('user', JSON.stringify({ id: 'user-b' }))
+    gate.resolve({ data: { success: true, data: testEnds() } }); await settle()
+    assert.equal(h.routeEnds.value.length, 0)
+    assert.equal(h.form.route_no, '')
+    h.stop()
+  }
 })
