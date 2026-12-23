@@ -83,8 +83,8 @@
             </div>
           </van-cell-group>
 
-          <!-- 背景图（仅培训显示） -->
-          <van-cell-group inset title="页面背景图" v-if="editingServiceId === '6'">
+          <!-- 每项服务的照片均可单独更换 -->
+          <van-cell-group inset title="服务详情头图">
             <van-field label="上传图片">
               <template #input>
                 <van-uploader :after-read="file => onReadServiceFile(file, 'headerImage')" max-count="1">
@@ -92,8 +92,10 @@
                 </van-uploader>
               </template>
             </van-field>
-            <div v-if="editingService.headerImage" class="img-preview">
-              <img :src="normalizeMediaUrl(editingService.headerImage)" />
+            <div class="img-preview">
+              <img :src="normalizeMediaUrl(editingService.headerImage || '/api/service-covers/' + editingServiceId + '.webp')" alt="服务头图预览" />
+              <van-button v-if="editingService.headerImage && !editingService.headerImage.startsWith('/api/service-covers/')" size="small"
+                native-type="button" @click="editingService.headerImage = ''">恢复默认头图</van-button>
             </div>
           </van-cell-group>
 
@@ -545,10 +547,11 @@
               <van-uploader :after-read="file => onReadBannerImage(file, idx)" max-count="1" accept="image/*">
                 <van-button icon="photo-o" type="primary" size="mini" plain>{{ banner.image ? '更换图片' : '上传图片' }}</van-button>
               </van-uploader>
+              <van-field v-model="banner.title" label="标题" placeholder="留空仅展示图片" />
               <van-field
                 v-model="banner.link"
                 label="链接"
-                placeholder="如 delivery 或 /cases/1"
+                placeholder="如 delivery、/service-detail/6 或 /medical"
                 dense
                 style="margin-top: 4px;"
               />

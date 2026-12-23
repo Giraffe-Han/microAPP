@@ -197,7 +197,7 @@ function printConfig() {
   console.log('=== Configuration ===');
   console.log(`Environment: ${config.server.env}`);
   console.log(`Port: ${config.server.port}`);
-  console.log(`Database: ${config.database.usePostgres ? 'PostgreSQL' : 'JSON File'}`);
+  console.log(`Database: ${config.database.usePostgres ? 'PostgreSQL' : 'SQLite'}`);
   console.log(`JWT Secret: ${config.jwt.secretSource === 'env' ? 'from JWT_SECRET' : config.jwt.secretSource === 'file' ? 'from .jwt-secret file' : 'ephemeral'}`);
   console.log(`WeChat AppID: ${config.wechat.appId ? 'configured' : 'not set'}`);
   console.log(`WeChat MP AppID: ${config.wechat.mpAppId ? 'configured' : 'not set'}`);

@@ -124,6 +124,11 @@ app.use(bodyParser.urlencoded({ limit: '50mb', extended: true }));
 // 输入消毒
 app.use(sanitizeBody);
 
+// H5 和小程序共用随版本发布的服务头图；独立于用户上传目录。
+app.use('/api/service-covers', express.static(path.join(__dirname, 'public/service-covers'), {
+    maxAge: '1d', index: false, redirect: false
+}), (_req, res) => res.sendStatus(404));
+
 // Serve static files with cache headers
 // 上传单独挂载，校验真实路径，缺失资源不落入 SPA。
 for (const prefix of ['/uploads', '/api/uploads']) {
@@ -246,17 +251,6 @@ function getClientIp(req) {
     return ip;
 }
 
-function hashToSeed(str) {
-    // FNV-1a 32-bit
-    let h = 2166136261;
-    const s = String(str || '');
-    for (let i = 0; i < s.length; i++) {
-        h ^= s.charCodeAt(i);
-        h = Math.imul(h, 16777619);
-    }
-    return h >>> 0;
-}
-
 // 对外返回的用户信息：去敏感字段并附带角色权限（见 permissions.js）
 const sanitizeUser = toPublicUser;
 
@@ -291,20 +285,6 @@ async function verifyUserPassword(user, inputPassword) {
 app.get('/api/client-ip', (req, res) => {
     const ip = getClientIp(req);
     res.json({ success: true, ip });
-});
-
-// Game assignment based on IP (seed + bucket for future sharding)
-app.get('/api/games/assign', (req, res) => {
-    const ip = getClientIp(req);
-    const seed = hashToSeed(ip || 'unknown');
-    res.json({
-        success: true,
-        ip,
-        playerKey: ip || 'unknown',
-        seed,
-        bucket: seed % 4,
-        assignedAt: new Date().toISOString()
-    });
 });
 
 // Multer Storage Configuration
@@ -1930,11 +1910,11 @@ async function bootstrap() {
     if (!isMaintenance(runtime)) startTimeoutChecker();
 
     // 启动服务器
-    const server = app.listen(PORT, () => {
+    const server = app.listen(PORT, process.env.LOCAL_ONLY === '1' ? '127.0.0.1' : undefined, () => {
         setReady(true);
         logger.info(`Server is running on http://localhost:${PORT}`);
         logger.info(`Environment: ${config.server.env}`);
-        logger.info(`Database: ${config.database.usePostgres ? 'PostgreSQL' : 'JSON File'}`);
+        logger.info(`Database: ${config.database.usePostgres ? 'PostgreSQL' : 'SQLite'}`);
     });
     server.on('close', () => { clearInterval(taskGuard); stopMedicalTasks(); });
     const shutdown = () => {

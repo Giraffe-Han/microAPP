@@ -56,7 +56,7 @@ export const ADMIN_MENUS = [
       (hasFullScope(u) || (u.serviceScopes || []).some(id => id !== COMPETITION_SERVICE_ID))
   },
   { path: '/admin/cases', label: '案例管理', icon: '◈', visible: u => hasPermission(u, 'case:manage') },
-  { path: '/admin/users', label: '用户管理', icon: '◉', visible: u => hasPermission(u, 'user:read') },
+  { path: '/admin/users', label: '用户与权限', icon: '◉', visible: u => hasPermission(u, 'user:read') },
   { path: '/admin/account-requests', label: '账号申请', icon: '▤', visible: u => hasPermission(u, 'account_request:manage') },
   {
     path: '/admin/competition',

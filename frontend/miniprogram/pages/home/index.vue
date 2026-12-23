@@ -56,7 +56,7 @@
                 :style="{ visibility: item.isEmpty ? 'hidden' : 'visible' }"
                 @tap="handleFunctionTap(item)"
               >
-                <view class="function-icon-wrapper" :style="{ background: item.color }">
+                <view class="function-icon-wrapper">
                   <image 
                     v-if="item.icon && !item.isEmpty" 
                     :src="item.icon" 
@@ -112,6 +112,10 @@
           >
             <swiper-item v-for="(item, index) in banners" :key="index" @tap="handleBannerClick(item)">
               <image :src="item.image" class="banner-image" mode="aspectFill" />
+              <view class="banner-copy">
+                <text>{{ item.title }}</text>
+                <text class="banner-action">{{ item.link === 'delivery' ? '去下单' : item.link === '/medical' ? '进入工作台' : '查看详情' }} ›</text>
+              </view>
             </swiper-item>
           </swiper>
           <view class="banner-dots">
@@ -151,7 +155,7 @@
             class="feed-card"
             @tap="goToDetail(service.id)"
           >
-            <view class="feed-icon" :style="{ background: service.color }">
+            <view class="feed-icon">
               <image :src="service.icon" mode="aspectFit" class="feed-icon-image" />
             </view>
             <view class="feed-content">
@@ -171,7 +175,7 @@ import { ref, computed, onMounted } from 'vue'
 import { onPullDownRefresh } from '@dcloudio/uni-app'
 import Layout from '@/components/Layout.vue'
 import { safeNavigateTo, safeSwitchTab } from '../../utils/nav'
-import { request } from '../../utils/request'
+import { request, BASE_URL } from '../../utils/request'
 
 const searchKeywords = ['搜索服务/案例', '无人机外卖', '行业应用示范', '飞行服务', '低空研学', '无人机吊运']
 const activeSearchIndex = ref(0)
@@ -245,11 +249,17 @@ const displayServices = ref([
   { id: 6, name: '飞手培训', description: 'CAAC执照考证，专业技能培训', icon: '/static/icons/training-v2.svg', color: 'linear-gradient(135deg, #fbbf24 0%, #ea580c 100%)' }
 ])
 
-const banners = ref([
-  { image: 'https://wenzhoumall-prod.oss-cn-shanghai.aliyuncs.com/test/shop/20250930/0fa02eb2dc8b4a6382784fedc0b44dc0.jpg', link: 'delivery' },
-  { image: 'https://www-cdn.djiits.com/dps/3e196dbfade1b1734dbbb335dde5de12.jpg?w=1184&h=592', link: '/pages/cases/detail?id=1' },
-  { image: 'https://images.unsplash.com/photo-1506947411487-a56738267384?auto=format&fit=crop&w=1000&q=80', link: '/pages/cases/detail?id=2' }
-])
+const defaultBanners = [
+  { title: '无人机外卖', link: 'delivery', image: '/api/service-covers/8.webp' },
+  { title: '无人机飞手培训', link: '/service-detail/6', image: '/api/service-covers/6.webp' },
+  { title: '医疗配送', link: '/medical', image: '/api/service-covers/14.webp' }
+]
+const makeBanners = (items = []) => defaultBanners.map(card => {
+  const config = items.find(item => item?.link === card.link)
+  const image = config?.image || card.image
+  return { ...card, title: config?.title || card.title, image: image.startsWith('/') ? BASE_URL + image : image }
+})
+const banners = ref(makeBanners())
 
 const activeBanner = ref(0)
 
@@ -300,8 +310,10 @@ const goToDelivery = () => {
 const handleBannerClick = (item) => {
   if (item.link === 'delivery') {
     goToDelivery()
-  } else if (item.link) {
-    navigateTo(item.link)
+  } else if (item.link === '/medical') {
+    openExternal(BASE_URL + '/medical')
+  } else if (item.link === '/service-detail/6') {
+    goToDetail(6)
   }
 }
 
@@ -326,6 +338,7 @@ onMounted(async () => {
   try {
     const res = await request({ url: '/api/services/config' })
     const cfg = (res?.data || res)?._home || {}
+    if (Array.isArray(cfg.banners)) banners.value = makeBanners(cfg.banners)
     if (Array.isArray(cfg.notices) && cfg.notices.length > 0) {
       notices.value = cfg.notices.filter(m => m && typeof m === 'string' && m.trim())
     }
@@ -483,12 +496,11 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
 }
 
 .function-icon-image {
-  width: 24px;
-  height: 24px;
+  width: 100%;
+  height: 100%;
 }
 
 .function-name {
@@ -565,6 +577,21 @@ onMounted(async () => {
   position: relative;
 }
 
+.banner-swipe { height: 160px; }
+.banner-copy {
+  position: absolute;
+  inset: 0;
+  padding: 0 5% 24px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  background: linear-gradient(transparent 32%, rgba(4, 21, 43, .85));
+  color: white;
+  font-weight: 600;
+  font-size: 20px;
+  line-height: 32px;
+}
+.banner-action { font-size: 12px; padding: 0 11px; color: #17385a; background: white; border-radius: 20px; }
 .banner-image {
   width: 100%;
   height: 160px;
@@ -682,12 +709,11 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
 }
 
 .feed-icon-image {
-  width: 24px;
-  height: 24px;
+  width: 100%;
+  height: 100%;
 }
 
 .feed-content {

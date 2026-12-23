@@ -19,8 +19,9 @@
         </div>
 
         <section class="dispatch-section">
-          <p class="dispatch-caption">低空速递，护航医疗</p>
-          <van-button block type="primary" native-type="button" class="dispatch-button" :loading="certLoading" @click="createOrder">立即下单</van-button>
+          <img class="dispatch-photo" :src="medicalCover" alt="" fetchpriority="high" />
+          <h2 class="dispatch-caption">医疗物资配送</h2>
+          <van-button type="primary" native-type="button" class="dispatch-button" :loading="certLoading" @click="createOrder">立即下单<van-icon name="arrow" /></van-button>
         </section>
 
         <div class="order-shortcuts">
@@ -61,6 +62,7 @@ import axios from '@/utils/http'
 import { smartBack } from '@/utils/miniprogram'
 
 const router = useRouter()
+const medicalCover = '/api/service-covers/14.webp'
 const onBack = () => smartBack(router)
 const activeTab = ref('sent')
 const refreshing = ref(false)
@@ -170,9 +172,25 @@ onBeforeUnmount(() => { disposed = true; ++generation })
 .registration-notice { display: flex; align-items: center; gap: 8px; padding: 10px 12px; margin-bottom: 12px; background: var(--accent-light); border-radius: 8px; font-size: 12px; color: var(--text-secondary); }
 .registration-notice > span { flex: 1; min-width: 0; line-height: 1.5; }
 .registration-notice button, .section-heading button { border: 0; background: transparent; padding: 6px 0; color: var(--accent-color); font-size: 12px; flex-shrink: 0; cursor: pointer; }
-.dispatch-section { padding: 16px; background: var(--bg-primary); border-radius: var(--card-radius); }
-.dispatch-caption { margin: 0 0 12px; font-size: 14px; color: var(--text-secondary); }
-.dispatch-button { height: 44px; border-radius: 8px; background: var(--accent-color); border-color: var(--accent-color); }
+.dispatch-section {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  box-sizing: border-box;
+  aspect-ratio: 1.85;
+  padding: 16px;
+  border-radius: var(--card-radius);
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  background: #163451;
+}
+.dispatch-photo, .dispatch-section::after { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
+.dispatch-photo { object-fit: cover; object-position: center 45%; }
+.dispatch-section::after { content: ''; background: linear-gradient(transparent 38%, rgba(5, 24, 46, .88)); }
+.dispatch-caption { margin: 0; font-size: 20px; line-height: 44px; color: #fff; }
+.dispatch-button { height: 44px; padding: 0 14px; border-radius: 10px; background: var(--accent-color); border: 0; font-weight: 600; }
+.dispatch-button .van-icon { margin-left: 6px; vertical-align: middle; }
 .order-shortcuts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0 24px; }
 .order-shortcuts button { display: grid; grid-template-columns: 20px 1fr 12px; align-items: center; gap: 5px 8px; border: 0; border-radius: var(--card-radius); padding: 16px 12px; background: var(--bg-primary); text-align: left; color: var(--text-color); font-size: 14px; cursor: pointer; }
 .order-shortcuts small { grid-column: 2; font-size: 12px; color: var(--text-secondary); }

@@ -3,9 +3,7 @@
     <view class="detail-content">
       <!-- 1. 顶部基础信息 (立即渲染) -->
       <view class="service-header">
-        <view class="service-icon-big" :style="{ background: service.color }">
-          <image :src="service.icon" mode="aspectFit" class="service-icon-img" />
-        </view>
+        <image class="service-photo" :src="cover" mode="aspectFill" @error="useDefault = true" />
         <view class="service-name">{{ service.name }}</view>
         <view class="service-slogan">{{ service.slogan }}</view>
       </view>
@@ -153,11 +151,17 @@
 import { ref, computed } from 'vue'
 import { onLoad, onReady } from '@dcloudio/uni-app'
 import HomeFloatButton from '@/components/HomeFloatButton.vue'
-import { request } from '../../utils/request'
+import { BASE_URL, request } from '../../utils/request'
 
 const contentReady = ref(false)
 const service = ref(null)
 const serviceConfig = ref({})
+const useDefault = ref(false)
+const cover = computed(() => {
+  const url = !useDefault.value && serviceConfig.value.headerImage
+  if (!url) return BASE_URL + '/api/service-covers/' + service.value.id + '.webp'
+  return /^https?:\/\//.test(url) ? url : BASE_URL + '/' + url.replace(/^\//, '')
+})
 
 const studyShowcase = ref([
   {
@@ -258,11 +262,12 @@ const makeCall = (phone) => { uni.makePhoneCall({ phoneNumber: phone }) }
 
 <style scoped>
 .service-detail-page { min-height: 100vh; background: #f7f8fa; padding-bottom: 100px; }
-.service-header { background: #fff; padding: 32px 20px; text-align: center; }
-.service-icon-big { width: 88px; height: 88px; border-radius: 20px; display: flex; align-items: center; justify-content: center; margin: 0 auto 16px; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.1); }
-.service-icon-img { width: 48px; height: 48px; filter: brightness(0) invert(1); }
-.service-name { font-size: 22px; font-weight: bold; color: #323233; margin-bottom: 8px; }
-.service-slogan { font-size: 14px; color: #969799; }
+.service-header { position:relative; overflow:hidden; background:#0b2135; min-height:245px; display:flex; flex-direction:column; justify-content:flex-end; padding:24px 20px; }
+.service-photo, .service-header::after { position:absolute; inset:0; width:100%; height:100%; }
+.service-header::after { content:''; background:linear-gradient(0deg,#06182bf5,transparent 72%); }
+.service-name,.service-slogan { position:relative; z-index:1; color:white; }
+.service-name { font-size:25px; font-weight:600; margin-bottom:8px; }
+.service-slogan { font-size:14px; }
 .section-card { background: #fff; margin: 12px 16px; padding: 16px; border-radius: 12px; }
 .section-title { font-size: 16px; font-weight: bold; color: #323233; margin-bottom: 16px; padding-left: 12px; border-left: 4px solid #1677ff; }
 .section-text { font-size: 14px; color: #646566; line-height: 1.8; display: block; }

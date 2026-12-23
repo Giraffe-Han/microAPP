@@ -28,7 +28,7 @@
               class="service-grid-item"
               @tap="goToDetail(service.id)"
             >
-              <view class="service-icon-large" :style="{ background: service.color }">
+              <view class="service-icon-large">
                 <image class="service-icon-img" :src="service.icon" mode="aspectFit" />
               </view>
               <view class="service-title">{{ service.name }}</view>
@@ -187,13 +187,11 @@ const goToDetail = (id) => {
   align-items: center;
   justify-content: center;
   margin-bottom: 6px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
 }
 
 .service-icon-img {
-  width: 26px;
-  height: 26px;
-  filter: brightness(0) invert(1);
+  width: 100%;
+  height: 100%;
 }
 
 .service-title {

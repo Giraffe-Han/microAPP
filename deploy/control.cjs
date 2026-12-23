@@ -107,6 +107,19 @@ function context(options, execute = R.run, pause = sleep, checkPort = null) {
   }
   function validateData(dir, all = true) {
     R.inventory(dir); // 拒绝隐藏的符号链接、设备或未知文件类型。
+    const file = path.join(dir, 'microapp.sqlite');
+    if (fs.existsSync(file)) {
+      const db = new (require('node:sqlite').DatabaseSync)(file, { readOnly: true });
+      try {
+        if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok' ||
+            db.prepare('PRAGMA user_version').get().user_version !== 1) throw new Error('SQLite 校验失败');
+        for (const name of DATA_FILES) {
+          const table = name === 'data.json' ? 'applications' : name.slice(0, -5);
+          db.prepare('SELECT position,id,detail FROM ' + table + ' LIMIT 0');
+        }
+      } finally { db.close(); }
+      return;
+    }
     for (const name of all ? DATA_FILES : fs.readdirSync(dir).filter(n => n.endsWith('.json') && !['package.json', 'package-lock.json'].includes(n))) {
       const value = R.json(path.join(dir, name));
       if (DATA_FILES.includes(name) && (name === 'services_config.json' ? !value || Array.isArray(value) || typeof value !== 'object' : !Array.isArray(value))) throw new Error('业务 JSON 格式不匹配：' + name);
@@ -269,9 +282,10 @@ async function backup(c, legacy = false) {
   const member = legacy ? './backend' : 'shared/data';
   c.cmd('tar', ['-xzf', path.join(out, legacy ? 'project.tar.gz' : 'shared.tar.gz'), '-C', restored, member]);
   const restoredData = path.join(restored, legacy ? 'backend' : 'shared/data');
-  for (const name of fs.readdirSync(dataDir).filter(n => n.endsWith('.json'))) {
+  if (!legacy) c.validateData(restoredData);
+  for (const name of fs.readdirSync(dataDir).filter(n => n.endsWith('.json') || n === 'microapp.sqlite')) {
     if (R.sha(fs.readFileSync(path.join(dataDir, name))) !== R.sha(fs.readFileSync(path.join(restoredData, name)))) throw new Error('备份恢复数据摘要不一致');
-    R.json(path.join(restoredData, name));
+    if (name.endsWith('.json')) R.json(path.join(restoredData, name));
   }
   if (c.pm2().pm2_env.status !== 'stopped' || !await c.portFree()) throw new Error('备份期间服务状态改变');
   const sums = [...archives, 'repository.bundle', 'pm2-private.json', 'nginx-private.conf', 'nginx-inspect-private.json'].map(n => `${R.sha(fs.readFileSync(path.join(out, n)))}  ${n}\n`).join('');
@@ -286,7 +300,8 @@ async function activate(c, target, recoveryOld) {
   const old = recoveryOld || R.readLink(path.join(c.root, 'current'));
   if (!old || old === target) throw new Error('缺少可切换的前后版本');
   const before = R.validateManifest(old), next = R.validateManifest(target);
-  if (next.legacy || before.dataSchema !== next.dataSchema && !before.legacy) throw new Error('回滚数据结构未经兼容核验');
+  const migrate = c.command === 'deploy' && before.dataSchema === 'rbac-v1' && next.dataSchema === 'sqlite-v1';
+  if (next.legacy || before.dataSchema !== next.dataSchema && !before.legacy && !migrate) throw new Error('回滚数据结构未经兼容核验');
   const history = c.state();
   if (before.legacy && history?.businessOpened) throw new Error('首发已开放业务，拒绝自动旧版回退或重新首发');
   c.validateConfig(); c.validateData(path.join(c.shared, 'data')); verifyContainer(c, target);
@@ -304,7 +319,7 @@ async function activate(c, target, recoveryOld) {
     start: () => c.start(target), health: () => c.health(target),
     restore: async () => {
       await c.stop();
-      if (before.legacy && R.treeDigest(path.join(c.shared, 'data')) !== digest) throw new Error('共享数据发生变化，禁止旧版回退');
+      if ((before.legacy || migrate) && R.treeDigest(path.join(c.shared, 'data')) !== digest) throw new Error('共享数据发生变化，禁止旧版回退');
       R.link(old, path.join(c.root, 'current')); c.containerLink('current', oldWeb); c.start(old);
     },
     verifyRestore: () => c.health(old) });

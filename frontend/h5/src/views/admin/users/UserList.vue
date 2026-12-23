@@ -21,12 +21,12 @@
         <van-button type="default" size="small" icon="replay" @click="onReset">重置</van-button>
         <van-button
           v-if="canAssign && assignableBackendRoles.length"
-          type="success"
+          type="primary"
           size="small"
           icon="plus"
           @click="openCreate"
         >
-          新建后台账号
+          创建管理员
         </van-button>
       </template>
     </DataToolbar>
@@ -65,7 +65,7 @@
                 plain
                 @click="openRole(u)"
               >
-                角色与权限
+                分配权限
               </van-button>
               <van-button
                 v-if="canManageUsers"
@@ -133,11 +133,11 @@
       </div>
     </van-popup>
 
-    <!-- 调整角色 / 新建后台账号 -->
-    <van-popup v-model:show="roleVisible" position="bottom" :style="{ height: '85%' }" round>
+    <!-- 调整角色 / 创建管理员 -->
+    <van-popup class="access-panel" closeable v-model:show="roleVisible" position="bottom" :style="{ height: '85%' }" round>
       <div class="edit-popup">
         <div class="edit-header">
-          <h3>{{ roleMode === 'create' ? '新建后台账号' : '调整角色与权限' }}</h3>
+          <h3>{{ roleMode === 'create' ? '创建管理员' : '调整角色与权限' }}</h3>
           <div v-if="roleMode === 'edit' && roleTarget" class="edit-sub">
             {{ roleTarget.name || '-' }}（{{ roleTarget.username || roleTarget.phone || '-' }}）
           </div>
@@ -189,8 +189,9 @@
 
           <template v-if="selectedRoleDef?.customizable">
             <div class="perm-header">
-              <span>功能权限（已选 {{ roleForm.permissions.length }} 项）</span>
-              <van-button size="mini" plain type="primary" @click="resetPermissions">恢复角色默认</van-button>
+              <span>功能权限 · {{ roleForm.permissions.length }} 项</span>
+              <van-button v-if="hasPermission('dashboard:view')" native-type="button" size="mini" plain @click="roleForm.permissions = ['dashboard:view']">仅保留概览</van-button>
+              <van-button native-type="button" size="mini" plain type="primary" @click="resetPermissions">恢复角色默认</van-button>
             </div>
             <van-cell-group
               v-for="group in permissionGroups"
@@ -229,7 +230,7 @@
             </template>
           </div>
 
-          <div style="margin: 16px; padding-bottom: 30px;">
+          <div class="access-save">
             <van-button round block type="primary" native-type="submit" :loading="saving">
               {{ roleMode === 'create' ? '创建账号' : '保存' }}
             </van-button>
@@ -261,6 +262,9 @@ import { showFailToast, showSuccessToast, showConfirmDialog } from 'vant'
 import DataToolbar from '../components/DataToolbar.vue'
 import { useAuth } from '../composables/useAuth'
 
+import { useRoute, useRouter } from 'vue-router'
+const route = useRoute()
+const router = useRouter()
 const { hasPermission } = useAuth()
 
 // 按钮是否显示同时取决于当前账号的权限点与服务端返回的 manageable（层级更低的账号）
@@ -269,7 +273,7 @@ const canManageUsers = computed(() => hasPermission('user:manage'))
 
 const users = ref([])
 const keyword = ref('')
-const roleFilter = ref('')
+const roleFilter = ref(route.query.scope === 'backend' ? 'backend' : '')
 const roleFilterOptions = [
   { text: '全部用户', value: '' },
   { text: '后台账号', value: 'backend' },
@@ -285,7 +289,7 @@ const permissionImplies = computed(() => Object.fromEntries(
   permissionGroups.value.flatMap(g => g.permissions).map(p => [p.key, p.implies || []])
 ))
 // 新建账号只能选后台角色
-const assignableBackendRoles = computed(() => assignableRoles.value.filter(r => r.role !== 'user'))
+const assignableBackendRoles = computed(() => assignableRoles.value.filter(r => r.role !== 'user' && !r.legacy))
 
 const editVisible = ref(false)
 const saving = ref(false)
@@ -347,6 +351,7 @@ const fetchRoles = async () => {
     services.value = Array.isArray(data.services) ? data.services : []
     permissionGroups.value = Array.isArray(data.permissions) ? data.permissions : []
   } catch (error) {
+    showFailToast('权限加载失败，请刷新重试')
     console.error('[UserList] 获取角色定义失败', error)
   }
 }
@@ -417,6 +422,7 @@ const openRole = (user) => {
 }
 
 const submitRole = async () => {
+  if (saving.value) return
   if (!roleForm.role) {
     showFailToast('请选择角色')
     return
@@ -439,6 +445,11 @@ const submitRole = async () => {
 
   saving.value = true
   try {
+    if (roleForm.role === 'admin' && (roleMode.value === 'create' || roleTarget.value?.role !== 'admin')) {
+      try {
+        await showConfirmDialog({ title: '授予平台管理员权限？', message: '该账号将能访问全部服务范围。请确认已核对所选功能权限。', confirmButtonText: '确认授权' })
+      } catch { return }
+    }
     if (roleMode.value === 'create') {
       const account = roleForm.account.trim()
       if (!/^[A-Za-z0-9_@.\-]{4,32}$/.test(account)) {
@@ -448,6 +459,8 @@ const submitRole = async () => {
       const res = await axios.post('/api/admin/users', { ...payload, account, name: roleForm.name.trim() })
       if (!res.data?.success) throw new Error(res.data?.message || '创建失败')
       roleVisible.value = false
+      keyword.value = ''
+      roleFilter.value = 'backend'
       resultTitle.value = '账号已创建'
       resultUser.value = `${res.data.data?.name || account}（${account}）· ${res.data.data?.roleLabel || ''}`
       resultPassword.value = res.data.password
@@ -572,13 +585,23 @@ const copyPassword = async () => {
   }
 }
 
-onMounted(() => {
-  fetchRoles()
+onMounted(async () => {
   fetchUsers()
+  await fetchRoles()
+  if (route.query.action === 'create' && canAssign.value && assignableBackendRoles.value.length) {
+    openCreate()
+    router.replace({ path: route.path })
+  }
 })
 </script>
 
 <style scoped>
+.access-panel { max-width: 650px; left: 0; right: 0; margin: auto; background: #f1f6fc; }
+.access-panel .edit-popup { padding: 0; scroll-padding: 78px 0 90px; }
+.access-panel .edit-header { position: sticky; top: 0; z-index: 2; padding: 16px 50px 14px 20px; background: #f1f6fc; border-bottom: 1px solid #deebf7; }
+.access-panel :deep(.van-popup__close-icon) { z-index: 3; }
+.access-save { position: sticky; bottom: 0; z-index: 2; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: #fffffffa; box-shadow: 0 -6px 24px #14385c0a; }
+.access-panel :deep(.van-cell:has(.van-radio__icon--checked)) { background: #e7f2ff; }
 .user-search {
   flex: 1;
   min-width: 0;
@@ -660,6 +683,8 @@ onMounted(() => {
 }
 
 .perm-header {
+  flex-wrap: wrap;
+  gap: 6px;
   display: flex;
   align-items: center;
   justify-content: space-between;

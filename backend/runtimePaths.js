@@ -71,8 +71,12 @@ function resolveImage(url, paths = resolvePaths()) {
   try { decoded = decodeURIComponent(url); } catch { return null; }
   if (/[\\\x00-\x1f]/.test(decoded)) return null;
   const uploads = /^\/?(?:api\/)?uploads\//.test(decoded);
-  const root = uploads ? paths.UPLOAD_DIR : paths.PUBLIC_DIR;
+  let root = uploads ? paths.UPLOAD_DIR : paths.PUBLIC_DIR;
   const name = uploads ? decoded.replace(/^\/?(?:api\/)?uploads\//, '') : decoded.replace(/^\//, '');
+  // 上传原图优先。随项目发布的历史服务照片同时供静态访问和缩略图接口读取。
+  if (uploads && /^\d+-\d+\.jpe?g$/.test(name) && !fs.existsSync(path.join(root, name))) {
+    root = path.join(__dirname, 'db', 'catalog');
+  }
   const target = path.resolve(root, name);
   if (!inside(root, target) || !/\.(jpe?g|png|gif|webp|bmp)$/i.test(target)) return null;
   try {

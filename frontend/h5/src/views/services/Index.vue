@@ -21,16 +21,16 @@
             v-for="service in group.items"
             :key="service.id"
             class="service-grid-item"
-            @click="goToDetail(service.id)"
+            @click="Number.isInteger(service.id) ? router.push('/service-detail/' + service.id) : goToDetail(service.id)"
+            :data-service-id="service.id"
           >
-            <div
-              class="service-icon-large"
-              :class="{ 'icon-outlined': service.color === '#ffffff' }"
-              :style="{ background: service.color }"
-            >
-              <van-icon :name="service.icon" size="28" color="#ffffff" />
+            <div class="service-icon-large">
+              <img :src="service.icon" alt="" width="50" height="50" />
             </div>
             <h3 class="service-title">{{ service.name }}</h3>
+            <button v-if="shortcuts[service.id]" class="quick-action" @click.stop="goToDetail(service.id)">
+              {{ shortcuts[service.id] }} ›
+            </button>
           </div>
         </div>
       </div>
@@ -47,22 +47,22 @@ const searchText = ref('')
 
 // 基础服务数据池
 const rawServices = [
-  { id: 'flight', name: '飞行服务', description: '空域查询、飞行申报', icon: '/icons/flight.svg', color: 'linear-gradient(135deg, #6366f1 0%, #a855f7 100%)' },
-  { id: 2, name: '政务服务', description: '环保监测、安全巡查', icon: 'eye-o', color: 'linear-gradient(135deg, #6366f1 0%, #a855f7 100%)' },
-  { id: 8, name: '无人机外卖', description: '即时配送、在线下单', icon: '/icons/delivery.svg', color: 'linear-gradient(135deg, #38bdf8 0%, #3b82f6 100%)' },
-  { id: 1, name: '无人机物流', description: '城市配送、物资运输', icon: '/icons/logistics-drone.svg', color: 'linear-gradient(135deg, #06b6d4 0%, #2563eb 100%)' },
-  { id: 4, name: '无人机吊运', description: '高空吊运、设备安装', icon: '/icons/lifting.svg', color: 'linear-gradient(135deg, #fbbf24 0%, #ea580c 100%)' },
-  { id: 5, name: '无人机表演', description: '活动表演、编队飞行', icon: '/icons/drone-show-v2.svg', color: 'linear-gradient(135deg, #6366f1 0%, #a855f7 100%)' },
-  { id: 3, name: '无人机托管', description: '专业托管、保养维护', icon: '/icons/maintenance.svg', color: 'linear-gradient(135deg, #4ade80 0%, #16a34a 100%)' },
-  { id: 7, name: '无人机租赁', description: '设备租赁、配件租赁', icon: 'coupon-o', color: 'linear-gradient(135deg, #38bdf8 0%, #3b82f6 100%)' },
-  { id: 6, name: '飞手培训', description: 'CAAC执照、技能培训', icon: '/icons/training-v2.svg', color: 'linear-gradient(135deg, #fbbf24 0%, #ea580c 100%)' },
-  { id: 9, name: '低空研学', description: '科普教育、实践体验', icon: '/icons/study.svg', color: 'linear-gradient(135deg, #06b6d4 0%, #2563eb 100%)' },
-  { id: 10, name: '无人机销售', description: '设备买卖、以旧换新', icon: '/icons/shop.svg', color: 'linear-gradient(135deg, #fbbf24 0%, #ea580c 100%)' },
-  { id: 11, name: '金融服务', description: '设备保险、飞行护航', icon: '/icons/finance.svg', color: 'linear-gradient(135deg, #6366f1 0%, #a855f7 100%)' },
-  { id: 12, name: '维修服务', description: '故障维修、定期保养', icon: 'setting-o', color: 'linear-gradient(135deg, #38bdf8 0%, #3b82f6 100%)' },
-  { id: 13, name: '无人机赛事', description: '竞技比赛、赛事组织', icon: '/icons/competition.svg', color: 'linear-gradient(135deg, #f43f5e 0%, #e11d48 100%)' },
-  { id: 14, name: '医疗配送', description: '无人机医疗物资配送', icon: '/icons/medical-cross.svg', color: '#E60012' },
-  { id: 'reviews', name: '服务评价', description: '用户评价、服务反馈', icon: 'comment-o', color: 'linear-gradient(135deg, #f093fb 0%, #f5576c 100%)' }
+  { id: 'flight', name: '飞行服务', description: '空域查询、飞行申报', icon: '/icons/flight.svg' },
+  { id: 2, name: '政务服务', description: '环保监测、安全巡查', icon: '/icons/government.svg' },
+  { id: 8, name: '无人机外卖', description: '即时配送、在线下单', icon: '/icons/delivery.svg' },
+  { id: 1, name: '无人机物流', description: '城市配送、物资运输', icon: '/icons/logistics-drone.svg' },
+  { id: 4, name: '无人机吊运', description: '高空吊运、设备安装', icon: '/icons/lifting.svg' },
+  { id: 5, name: '无人机表演', description: '活动表演、编队飞行', icon: '/icons/drone-show-v2.svg' },
+  { id: 3, name: '无人机托管', description: '专业托管、保养维护', icon: '/icons/maintenance.svg' },
+  { id: 7, name: '无人机租赁', description: '设备租赁、配件租赁', icon: '/icons/rent.svg' },
+  { id: 6, name: '飞手培训', description: 'CAAC执照、技能培训', icon: '/icons/training-v2.svg' },
+  { id: 9, name: '低空研学', description: '科普教育、实践体验', icon: '/icons/study.svg' },
+  { id: 10, name: '无人机销售', description: '设备买卖、以旧换新', icon: '/icons/shop.svg' },
+  { id: 11, name: '金融服务', description: '设备保险、飞行护航', icon: '/icons/finance.svg' },
+  { id: 12, name: '维修服务', description: '故障维修、定期保养', icon: '/icons/wrench.svg' },
+  { id: 13, name: '无人机赛事', description: '竞技比赛、赛事组织', icon: '/icons/competition.svg' },
+  { id: 14, name: '医疗配送', description: '无人机医疗物资配送', icon: '/icons/medical-cross.svg' },
+  { id: 'reviews', name: '服务评价', description: '用户评价、服务反馈', icon: '/icons/reviews.svg' }
 ]
 
 // 定义分组结构
@@ -111,6 +111,7 @@ const serviceGroups = computed(() => {
   })
 })
 
+const shortcuts = { 8: '去下单', 9: '选场馆', 14: '工作台' }
 const goToDetail = (id) => {
   if (id === 'flight') {
     window.location.href = 'https://wx.zndkfx.com'
@@ -194,42 +195,33 @@ const goToDetail = (id) => {
   transition: opacity 0.2s;
 }
 
+.quick-action {
+  color: #135eb7;
+  background: #eff6ff;
+  font-size: 12px;
+  padding: 5px 9px;
+  margin-top: 5px;
+  border: none;
+  border-radius: 14px;
+  cursor: pointer;
+}
+
 .service-grid-item:active {
   opacity: 0.6;
 }
 
 .service-icon-large {
-  width: 44px; /* iOS 标准紧凑尺寸 */
-  height: 44px;
-  border-radius: 14px; /* 适配小尺寸的 Squircle */
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-bottom: 6px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+  display: grid;
+  place-items: center;
+  width: 50px;
+  height: 50px;
+  margin-bottom: 8px;
+  border-radius: 14px;
+  transition: filter .18s;
 }
-
-.service-icon-large :deep(.van-icon) {
-  font-size: 24px !important; /* 强制图标大小 */
-}
-
-/* 强制 SVG 图片图标变白 */
-.service-icon-large :deep(.van-icon__image) {
-  filter: brightness(0) invert(1);
-}
-
-/* 白底图标增加浅边框，避免与白色卡片融为一体 */
-.service-icon-large.icon-outlined {
-  border: 1px solid #f0f0f0;
-}
-
-/* 白底红十字图标保留原色 */
-.service-icon-large :deep(.van-icon__image[src*="medical-cross"]) {
-  filter: none;
-}
-
+.service-grid-item:hover .service-icon-large { filter: brightness(.96); }
 .service-title {
-  font-size: 12px; /* 精致小字体 */
+  font-size: 13px;
   font-weight: 400;
   color: #333;
   margin: 0;

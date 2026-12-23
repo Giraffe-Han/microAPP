@@ -3,7 +3,8 @@
     <van-pull-refresh v-model="loading" @refresh="onRefresh">
       <!-- 沉浸式背景 (固定定位) -->
       <div class="video-header">
-        <img 
+        <img v-if="headerFailed" :src="defaultHeaderImage" class="bg-video" alt="" />
+        <img v-else @error="headerFailed = true"
           class="bg-video"
           :src="homeHeaderImage"
           :style="{ objectPosition: homeHeaderImagePosition }"
@@ -19,10 +20,16 @@
       <div class="header-section float-header">
         <div class="location-bar">
           <span class="location-text">温州市 <van-icon name="arrow-down" size="12" /></span>
-          <div class="weather-info">20°C 晴</div>
+
         </div>
         <div class="search-bar">
-          <van-search :placeholder="searchPlaceholder" shape="round" background="transparent" />
+          <van-search v-model="search" :placeholder="searchPlaceholder" shape="round" background="transparent" />
+          <div v-if="search.trim()" class="service-results">
+            <button v-for="item in matches" :key="item.id" @click="goToService(item.id)">
+              {{ item.name }} <van-icon name="arrow" />
+            </button>
+            <span v-if="!matches.length">没有匹配的服务，请换个关键词</span>
+          </div>
         </div>
       </div>
 
@@ -31,16 +38,16 @@
         <van-swipe class="function-swipe" :loop="false" indicator-color="#1677ff">
           <van-swipe-item v-for="(page, pageIndex) in servicePages" :key="pageIndex">
             <div class="function-grid">
-              <div 
-                v-for="item in page" 
+              <div
+                v-for="item in page"
                 :key="item.id"
                 class="function-item"
                 :style="{ visibility: item.isEmpty ? 'hidden' : 'visible' }"
                 @click="!item.isEmpty && goToService(item.id)"
               >
                 <!-- AI 蓝紫色渐变风格 -->
-                <div class="function-icon-wrapper" :style="{ background: item.color }">
-                  <van-icon :name="item.icon" size="24" color="#ffffff" />
+                <div class="function-icon-wrapper">
+                  <img v-if="item.icon" :src="item.icon" alt="" width="48" height="48" />
                 </div>
                 <span class="function-name">{{ item.name }}</span>
               </div>
@@ -75,7 +82,13 @@
         <div class="banner-section">
           <van-swipe class="my-swipe" :autoplay="5000" indicator-color="white">
             <van-swipe-item v-for="(item, index) in banners" :key="index" @click="handleBannerClick(item)">
-              <img :src="item.image" class="banner-image" alt="banner" />
+              <div class="local-banner" :data-link="item.link">
+                <img v-if="bannerImage(item)" :src="bannerImage(item)" class="banner-image" :alt="item.title ? '' : '服务推荐'" @error="item.failed = true" />
+                <div v-if="item.title" class="banner-copy">
+                  <strong>{{ item.title }}</strong>
+                  <span v-if="item.link">{{ bannerAction(item.link) }} <van-icon name="arrow" /></span>
+                </div>
+              </div>
             </van-swipe-item>
           </van-swipe>
         </div>
@@ -97,14 +110,14 @@
         <!-- 为你推荐 (服务列表) -->
         <div class="service-feed">
           <div class="section-title">为你推荐</div>
-          <div 
-            v-for="service in displayServices" 
+          <div
+            v-for="service in displayServices"
             :key="service.id"
             class="feed-card"
             @click="goToDetail(service.id)"
           >
-            <div class="feed-icon" :style="{ background: service.color }">
-              <van-icon :name="service.icon" size="24" color="#ffffff" />
+            <div class="feed-icon">
+              <img :src="service.icon" alt="" width="48" height="48" />
             </div>
             <div class="feed-content">
               <div class="feed-title">{{ service.name }}</div>
@@ -134,25 +147,23 @@ const normalizeUrl = (url) => {
   return url
 }
 
-const homeHeaderImage = ref('https://www-cdn.djiits.com/cms/uploads/4d6128a30991074b6bad20e7e13a0c62.png')
+const headerFailed = ref(false)
+const defaultHeaderImage = '/api/service-covers/1.webp'
+const homeHeaderImage = ref(defaultHeaderImage)
 const homeHeaderImagePosition = ref('center')
 const notices = ref(['交享点无人机外卖配送正式上线', '新开通江心屿无人机外卖配送'])
 
 // 下拉刷新
 const loading = ref(false)
-const onRefresh = () => {
-  setTimeout(() => {
-    showToast('刷新成功')
-    loading.value = false
-  }, 1000)
-}
+const search = ref('')
+const matches = computed(() => quickServices.value.filter(item => item.name.includes(search.value.trim())))
 
 // 搜索栏 Placeholder 轮播
-const searchPlaceholder = ref('搜索服务/案例')
+const searchPlaceholder = ref('搜索服务')
 const searchKeywords = [
-  '搜索服务/案例',
+  '搜索服务',
   '无人机外卖',
-  '行业应用示范',
+  '医疗配送',
   '飞行服务',
   '低空研学',
   '无人机吊运'
@@ -167,11 +178,12 @@ onMounted(() => {
   }, 3000)
 })
 
-onMounted(async () => {
+const onRefresh = async () => {
   try {
     const res = await axios.get('/api/services/config')
     const allConfigs = res?.data?.data || {}
     const cfg = allConfigs?._home || {}
+    headerFailed.value = false
     homeHeaderImage.value = normalizeUrl(cfg.headerImage || homeHeaderImage.value)
     homeHeaderImagePosition.value =
       cfg.headerImagePosition === 'top'
@@ -186,14 +198,18 @@ onMounted(async () => {
     // 加载后端配置的轮播 Banner
     if (Array.isArray(cfg.banners) && cfg.banners.length > 0) {
       banners.value = cfg.banners.filter(b => b && b.image).map(b => ({
-        image: normalizeUrl(b.image),
+        image: b.image === '/images/delivery.svg' ? '' : normalizeUrl(b.image),
+        title: b.title || (b.link === 'delivery' ? '无人机外卖' : ''),
         link: b.link || ''
       }))
     }
   } catch (e) {
-    // ignore，使用默认值
+    if (loading.value) showToast('刷新失败，已保留当前内容')
+  } finally {
+    loading.value = false
   }
-})
+}
+onMounted(onRefresh)
 
 onUnmounted(() => {
   if (searchTimer) {
@@ -201,31 +217,31 @@ onUnmounted(() => {
   }
 })
 
-// 快捷服务 - 模仿支付宝首页图标
+// 快捷服务
 const quickServices = ref([
-  { id: 'flight', name: '飞行服务', icon: '/icons/flight.svg', color: 'linear-gradient(135deg, #6366f1 0%, #a855f7 100%)' }, // 蓝紫色
-  { id: 8, name: '无人机外卖', icon: '/icons/delivery.svg', color: 'linear-gradient(135deg, #38bdf8 0%, #3b82f6 100%)' }, // 淡蓝色
-  { id: 1, name: '无人机物流', icon: '/icons/logistics-drone.svg', color: 'linear-gradient(135deg, #06b6d4 0%, #2563eb 100%)' }, // 海蓝色
-  { id: 10, name: '无人机销售', icon: '/icons/shop.svg', color: 'linear-gradient(135deg, #fbbf24 0%, #ea580c 100%)' }, // 橙色
-  { id: 14, name: '医疗配送', icon: '/icons/medical-cross.svg', color: '#E60012' }, // 红底白十字
-  { id: 6, name: '飞手培训', icon: '/icons/training-v2.svg', color: 'linear-gradient(135deg, #fbbf24 0%, #ea580c 100%)' }, // 橙色
-  { id: 9, name: '低空研学', icon: '/icons/study.svg', color: 'linear-gradient(135deg, #06b6d4 0%, #2563eb 100%)' }, // 海蓝色
-  { id: 13, name: '无人机赛事', icon: '/icons/competition.svg', color: 'linear-gradient(135deg, #f43f5e 0%, #e11d48 100%)' }, // 红色渐变
-  { id: 'reviews', name: '服务评价', icon: 'comment-o', color: 'linear-gradient(135deg, #f093fb 0%, #f5576c 100%)' }, // 粉红色
-  { id: 2, name: '政务服务', icon: 'eye-o', color: 'linear-gradient(135deg, #6366f1 0%, #a855f7 100%)' }, // 蓝紫色
-  { id: 3, name: '无人机托管', icon: '/icons/maintenance.svg', color: 'linear-gradient(135deg, #06b6d4 0%, #2563eb 100%)' }, // 归类为海蓝色
-  { id: 5, name: '无人机表演', icon: '/icons/drone-show-v2.svg', color: 'linear-gradient(135deg, #6366f1 0%, #a855f7 100%)' }, // 归类为蓝紫色
-  { id: 7, name: '无人机租赁', icon: 'coupon-o', color: 'linear-gradient(135deg, #38bdf8 0%, #3b82f6 100%)' }, // 归类为淡蓝色
-  { id: 4, name: '无人机吊运', icon: '/icons/lifting.svg', color: 'linear-gradient(135deg, #fbbf24 0%, #ea580c 100%)' }, // 归类为橙色
-  { id: 11, name: '金融服务', icon: '/icons/finance.svg', color: 'linear-gradient(135deg, #6366f1 0%, #a855f7 100%)' }, // 归类为蓝紫色
-  { id: 12, name: '维修服务', icon: 'setting-o', color: 'linear-gradient(135deg, #38bdf8 0%, #3b82f6 100%)' } // 归类为淡蓝色
+  { id: 'flight', name: '飞行服务', icon: '/icons/flight.svg' },
+  { id: 8, name: '无人机外卖', icon: '/icons/delivery.svg' },
+  { id: 1, name: '无人机物流', icon: '/icons/logistics-drone.svg' },
+  { id: 10, name: '无人机销售', icon: '/icons/shop.svg' },
+  { id: 14, name: '医疗配送', icon: '/icons/medical-cross.svg' },
+  { id: 6, name: '飞手培训', icon: '/icons/training-v2.svg' },
+  { id: 9, name: '低空研学', icon: '/icons/study.svg' },
+  { id: 13, name: '无人机赛事', icon: '/icons/competition.svg' },
+  { id: 'reviews', name: '服务评价', icon: '/icons/reviews.svg' },
+  { id: 2, name: '政务服务', icon: '/icons/government.svg' },
+  { id: 3, name: '无人机托管', icon: '/icons/maintenance.svg' },
+  { id: 5, name: '无人机表演', icon: '/icons/drone-show-v2.svg' },
+  { id: 7, name: '无人机租赁', icon: '/icons/rent.svg' },
+  { id: 4, name: '无人机吊运', icon: '/icons/lifting.svg' },
+  { id: 11, name: '金融服务', icon: '/icons/finance.svg' },
+  { id: 12, name: '维修服务', icon: '/icons/wrench.svg' }
 ])
 
 // 将服务分组，每页 7 个 + 1 个更多
 const servicePages = computed(() => {
   const pages = []
   const pageSize = 7
-  const moreItem = { id: 'more', name: '更多服务', icon: 'apps-o', color: 'linear-gradient(135deg, #38bdf8 0%, #3b82f6 100%)' }
+  const moreItem = { id: 'more', name: '更多服务', icon: '/icons/apps.svg' }
 
   for (let i = 0; i < quickServices.value.length; i += pageSize) {
     const page = quickServices.value.slice(i, i + pageSize)
@@ -242,10 +258,10 @@ const servicePages = computed(() => {
 
 // 推荐服务列表
 const displayServices = ref([
-  { id: 1, name: '无人机物流', description: '城市极速配送，解决最后一公里难题', icon: '/icons/logistics-drone.svg', color: 'linear-gradient(135deg, #06b6d4 0%, #2563eb 100%)' },
-  { id: 2, name: '政务服务', description: '高效环保监测、交通疏导、安全巡查', icon: 'eye-o', color: 'linear-gradient(135deg, #6366f1 0%, #a855f7 100%)' },
-  { id: 3, name: '无人机托管', description: '专业机库托管，定期维护保养', icon: '/icons/maintenance.svg', color: 'linear-gradient(135deg, #4ade80 0%, #16a34a 100%)' }, // 绿色渐变
-  { id: 4, name: '无人机吊运', description: '建筑材料、基站设备高空精准吊运', icon: '/icons/lifting.svg', color: 'linear-gradient(135deg, #fbbf24 0%, #ea580c 100%)' }
+  { id: 1, name: '无人机物流', description: '城市极速配送，解决最后一公里难题', icon: '/icons/logistics-drone.svg' },
+  { id: 2, name: '政务服务', description: '高效环保监测、交通疏导、安全巡查', icon: '/icons/government.svg' },
+  { id: 3, name: '无人机托管', description: '专业机库托管，定期维护保养', icon: '/icons/maintenance.svg' }, // 绿色渐变
+  { id: 4, name: '无人机吊运', description: '建筑材料、基站设备高空精准吊运', icon: '/icons/lifting.svg' }
 ])
 
 const goToService = (id) => {
@@ -272,27 +288,22 @@ const goToDetail = (id) => {
 }
 
 // Banner 数据（从后端 _home.banners 配置加载，以下为默认兜底）
-const banners = ref([
-  {
-    image: 'https://wenzhoumall-prod.oss-cn-shanghai.aliyuncs.com/test/shop/20250930/0fa02eb2dc8b4a6382784fedc0b44dc0.jpg?Expires=3337231191&OSSAccessKeyId=LTAI5tSbLByCMG16D3eoErCU&Signature=Zk8QXbZAJhw08908Er3iuy9dKg0%3D',
-    link: 'delivery'
-  },
-  {
-    image: 'https://www-cdn.djiits.com/dps/3e196dbfade1b1734dbbb335dde5de12.jpg?w=1184&h=592',
-    link: '/cases/1'
-  },
-  {
-    image: 'https://images.unsplash.com/photo-1506947411487-a56738267384?ixlib=rb-4.0.3&auto=format&fit=crop&w=1000&q=80',
-    link: '/cases/2'
-  }
-])
+const defaultBanners = [
+  { title: '无人机外卖', link: 'delivery', image: '/api/service-covers/8.webp' },
+  { title: '无人机飞手培训', link: '/service-detail/6', image: '/api/service-covers/6.webp' },
+  { title: '医疗配送', link: '/medical', image: '/api/service-covers/14.webp' }
+]
+const banners = ref(defaultBanners.map(item => ({ ...item })))
+const bannerImage = (item) => item.image && !item.failed
+  ? item.image
+  : defaultBanners.find(b => b.link === item.link)?.image
+const bannerAction = (link) => link === 'delivery' ? '去下单' : link === '/medical' ? '进入工作台' : '查看详情'
 
 const handleBannerClick = (item) => {
-  if (item.link === 'delivery') {
-    goToDelivery()
-  } else if (item.link) {
-    // router.push(item.link) // 暂时注释，等待案例页面开发
-    console.log('Navigate to:', item.link)
+  if (item.link === 'delivery') return goToDelivery()
+  if (typeof item.link === 'string' && item.link.startsWith('/') && !item.link.startsWith('//')) {
+    const path = item.link.startsWith('/cases/') ? '/cases' : item.link
+    if (router.resolve(path).matched.length) router.push(path)
   }
 }
 
@@ -302,6 +313,25 @@ const goToDelivery = () => {
 </script>
 
 <style scoped>
+.service-results {
+  background: white;
+  border-radius: 16px;
+  box-shadow: 0 12px 32px #17335420;
+  max-height: 42vh;
+  overflow: auto;
+  color: #243653;
+}
+.service-results :is(button, span) {
+  display: flex;
+  justify-content: space-between;
+  background: none;
+  border: none;
+  width: 100%;
+  padding: 14px 18px;
+  font-size: 15px;
+  color: inherit;
+}
+.service-results button:hover { background: #eff7ff; }
 .home-page {
   background-color: transparent;
   min-height: 100vh;
@@ -464,24 +494,12 @@ const goToDelivery = () => {
   cursor: pointer;
 }
 
-.function-icon-wrapper {
-  width: 44px; /* 稍微增大图标容器 */
-  height: 44px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 14px; /* iOS 风格圆角 */
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08); /* 悬浮投影 */
-}
-
-/* 强制 SVG 图片图标变白 */
-.function-icon-wrapper :deep(.van-icon__image) {
-  filter: brightness(0) invert(1);
-}
-
-/* 白底红十字图标保留原色 */
-.function-icon-wrapper :deep(.van-icon__image[src*="medical-cross"]) {
-  filter: none;
+.function-icon-wrapper, .feed-icon {
+  width: 48px;
+  height: 48px;
+  display: grid;
+  place-items: center;
+  border-radius: 13px;
 }
 
 .function-name {
@@ -525,9 +543,26 @@ const goToDelivery = () => {
   text-align: center;
 }
 
+.local-banner { position: relative; height: clamp(138px, 42vw, 210px); background: #144e87; }
+.banner-copy {
+  position: absolute;
+  inset: 0;
+  padding: 0 5% 23px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  background: linear-gradient(transparent 32%, rgba(4, 21, 43, .85));
+}
+.banner-copy strong { font-size: clamp(19px, 5.4vw, 25px); line-height: 32px; }
+.banner-copy span { padding: 0 11px; line-height: 32px; font-size: 12px; font-weight: 600; color: #17385a; border-radius: 20px; background: white; }
+.banner-copy .van-icon { vertical-align: middle; }
+.my-swipe :deep(.van-swipe__indicators) { bottom: 9px; }
+.my-swipe :deep(.van-swipe__indicator--active) { width: 16px; border-radius: 4px; }
+.local-banner[data-link="delivery"] .banner-image { object-position: center 38%; }
+.local-banner[data-link="/service-detail/6"] .banner-image { object-position: center 28%; }
 .banner-image {
   width: 100%;
-  height: 160px;
+  height: clamp(138px, 42vw, 210px);
   object-fit: cover;
   display: block;
 }
@@ -616,21 +651,6 @@ const goToDelivery = () => {
 .feed-card:last-child {
   border-bottom: none;
   padding-bottom: 0;
-}
-
-.feed-icon {
-  width: 48px;
-  height: 48px;
-  border-radius: 14px; /* iOS 风格圆角 */
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08); /* 图标悬浮感 */
-}
-
-/* 强制 SVG 图片图标变白 (适配推荐列表中的图片图标) */
-.feed-icon :deep(.van-icon__image) {
-  filter: brightness(0) invert(1);
 }
 
 .feed-content {

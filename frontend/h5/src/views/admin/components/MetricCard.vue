@@ -1,5 +1,5 @@
 <template>
-  <div class="metric-card">
+  <div class="metric-card" :style="{ '--metric': valueColor || '#1468df' }">
     <div class="metric-label">{{ label }}</div>
     <div class="metric-value" :style="valueColor ? { color: valueColor } : {}">
       {{ displayValue }}
@@ -39,6 +39,7 @@ const displayValue = computed(() => {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
 }
 
+.metric-label::before { content:''; display:inline-block; width: 8px; height:8px; border-radius:50%; background:var(--metric); margin-right:8px; }
 .metric-label {
   font-size: 13px;
   color: var(--text-secondary, #86868b);
@@ -56,7 +57,7 @@ const displayValue = computed(() => {
 
 .metric-sub {
   font-size: 12px;
-  color: var(--text-tertiary, #aeaeb2);
+  color: var(--text-secondary);
   margin-top: 4px;
 }
 

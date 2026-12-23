@@ -24,8 +24,8 @@ function timestamp() {
 function backupUsers(users, label) {
   const { BACKUP_DIR } = require('../runtimePaths').resolvePaths();
   fs.mkdirSync(BACKUP_DIR, { recursive: true, mode: 0o700 });
-  const file = path.join(BACKUP_DIR, `users-${label}-${timestamp()}.json`);
-  fs.writeFileSync(file, JSON.stringify(users, null, 2), { mode: 0o600 });
+  const file = path.join(BACKUP_DIR, `users-${label}-${timestamp()}.bin`);
+  fs.writeFileSync(file, require('node:v8').serialize(users), { mode: 0o600 });
   return file;
 }
 
@@ -34,7 +34,7 @@ function accountOf(user) {
 }
 
 function storageMode() {
-  return process.env.USE_POSTGRES === '1' ? 'PostgreSQL' : 'JSON 文件';
+  return process.env.USE_POSTGRES === '1' ? 'PostgreSQL' : 'SQLite';
 }
 
 module.exports = {

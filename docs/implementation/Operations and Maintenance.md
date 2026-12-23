@@ -1,3 +1,5 @@
+> SQLite 版本升级请先阅读 [数据库与迁移](../../backend/QUICK_REFERENCE.md)。以下旧 JSON 备份与回滚流程仅适用于迁移前的版本。数据库开始接收写入后不得直接回退到旧数据文件。
+
 # 运维记录 (Operations and Maintenance)
 
 > 更新日期：2026-11-30

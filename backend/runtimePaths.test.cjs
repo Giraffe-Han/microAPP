@@ -117,7 +117,7 @@ test('健康信息来源于产物，维护期间 OAuth GET、POST 和普通 API 
 });
 function storageFixture(f) {
   const filename = path.join(__dirname, 'storage.js'), sandbox = { module: { exports: {} }, __dirname, console,
-    require: name => ({ fs, path, './runtimePaths': { resolvePaths: () => resolvePaths(f.env, f.backend), isMaintenance }, './atomicJson': { atomicJson },
+    require: name => ({ fs, path, './db/sqlite': require('./db/sqlite'), './runtimePaths': { resolvePaths: () => resolvePaths(f.env, f.backend), isMaintenance }, './atomicJson': { atomicJson },
       './db/pg': { USE_POSTGRES: false }, './cache': { cache: { getOrSet: (key, fn) => fn(), delete() {} }, CacheKeys: {} }, './logger': { logger: { error() {} } } })[name] };
   vm.runInNewContext(fs.readFileSync(filename, 'utf8'), sandbox); return sandbox.module.exports;
 }
@@ -125,10 +125,9 @@ test('发布 storage 缺文件、损坏与错误类型立即中止，不初始�
   const f = fixture(), storage = storageFixture(f);
   await assert.rejects(storage.initStorage(), /缺失/); assert.deepEqual(fs.readdirSync(f.env.DATA_DIR), []);
   for (const name of DATA_FILES) fs.writeFileSync(path.join(f.env.DATA_DIR, name), name === 'services_config.json' ? '{}' : '[]');
-  await storage.initStorage();
   fs.writeFileSync(path.join(f.env.DATA_DIR, 'users.json'), '{bad');
   await assert.rejects(storage.initStorage()); assert.equal(fs.readFileSync(path.join(f.env.DATA_DIR, 'users.json'), 'utf8'), '{bad');
-  assert.equal(await storage.writeUsersDB([]), false); assert.equal(fs.readFileSync(path.join(f.env.DATA_DIR, 'users.json'), 'utf8'), '{bad');
+  await assert.rejects(storage.writeUsersDB([])); assert.equal(fs.readFileSync(path.join(f.env.DATA_DIR, 'users.json'), 'utf8'), '{bad');
   fs.writeFileSync(path.join(f.env.DATA_DIR, 'users.json'), '{}'); await assert.rejects(storage.initStorage(), /格式错误/);
 });
 test('维护期间存储和医疗物流任务不能产生业务写入', async () => {
@@ -155,6 +154,7 @@ test('隔离发布启动：健康就绪，维护期间不 seed、不启动订单
   fs.writeFileSync(f.env.MAINTENANCE_FILE, '');
   fs.writeFileSync(path.join(f.env.PUBLIC_DIR, 'index.html'), '<html>synthetic</html>');
   fs.writeFileSync(path.join(f.root, 'release/release-manifest.json'), JSON.stringify({ version: '1.1.0', gitSha: '2'.repeat(40) }));
+  require('./db/sqlite').openStore(resolvePaths(f.env, f.backend)).close();
   const before = require('../deploy/release.cjs').treeDigest(f.env.DATA_DIR);
   const child = spawn(process.execPath, [path.join(f.backend, 'index.js')], { cwd: f.backend, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, ...f.env } });
   let output = ''; child.stdout.on('data', text => { output += text; }); child.stderr.on('data', text => { output += text; });

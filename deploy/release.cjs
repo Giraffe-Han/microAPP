@@ -80,7 +80,7 @@ function manifest(root, tag, gitSha) {
   const dependencyRoot = path.join(root, 'backend/node_modules');
   if (!fs.existsSync(dependencyRoot)) throw new Error('缺少已安装的后端依赖');
   const dependencies = sha(JSON.stringify(inventory(dependencyRoot, { internalLinks: true })));
-  return { tag, version, gitSha, dataSchema: 'rbac-v1', legacy: false, files, sources, dependencies,
+  return { tag, version, gitSha, dataSchema: 'sqlite-v1', legacy: false, files, sources, dependencies,
     locks: Object.fromEntries(['backend', 'frontend/h5'].map(dir => [dir, sha(fs.readFileSync(path.join(root, dir, 'package-lock.json')))])),
     rollback: '仅同数据结构代码回滚；不恢复业务数据或密钥' };
 }

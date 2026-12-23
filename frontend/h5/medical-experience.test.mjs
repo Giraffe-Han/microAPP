@@ -121,11 +121,19 @@ test('医疗入口统一工作台，未登录进入工作台仍保存安全回�
   assert.equal((await guard({ path: '/medical' })).query.redirect, '/medical')
   assert.equal(nav.afterLoginLocation({ redirect: '/medical' }, {}), '/medical')
 })
-test('工作台与下单页使用全局视觉，不再有渐变大标题和装饰阴影', () => {
+test('工作台仅医疗场景图允许文字遮罩，下单页和工作台沿用全局样式', () => {
   for (const source of [workbenchSource, orderSource]) {
     const { descriptor } = parse(source)
     assert.doesNotMatch(descriptor.template.content, /<h1|身份登记已通过/)
-    assert.doesNotMatch(descriptor.styles[0].content, /linear-gradient|box-shadow|#4169cd|border-radius: 18px/)
+    const css = descriptor.styles[0].content
+    const overlay = /\.dispatch-section::after\s*\{[^{}]*background:\s*linear-gradient\([^;]+;\s*\}/
+    if (source === workbenchSource) {
+      assert.match(descriptor.template.content, /<img class="dispatch-photo" :src="medicalCover"/)
+      assert.match(descriptor.scriptSetup.content, /\/api\/service-covers\/14\.webp/)
+      assert.match(css, overlay)
+    }
+    assert.doesNotMatch(source === workbenchSource ? css.replace(overlay, '') : css, /linear-gradient/)
+    assert.doesNotMatch(css, /box-shadow|#4169cd|border-radius: 18px/)
     assert.match(descriptor.styles[0].content, /var\(--background-color\)/)
     assert.match(descriptor.styles[0].content, /var\(--card-radius\)/)
   }

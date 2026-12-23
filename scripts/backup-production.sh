@@ -28,11 +28,22 @@ done
 
 fail() { printf '中止：%s\n' "$1" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || fail '请由 root 执行，备份包含受控配置和证书。'
-for tool in node npm pm2 docker git tar gzip sha256sum du df realpath mktemp cmp find awk install; do
+for tool in node npm pm2 docker git tar gzip sha256sum du df mktemp cmp find awk install; do
     command -v "$tool" >/dev/null || fail "缺少工具 $tool"
 done
-ROOT=$(realpath -e -- "$ROOT")
-BACKUP_ROOT=$(realpath -m -- "$BACKUP_ROOT")
+ROOT=$(node -e 'console.log(require("fs").realpathSync(process.argv[1]))' -- "$ROOT")
+BACKUP_ROOT=$(node -e '
+const fs = require("fs"), path = require("path");
+let dir = path.resolve(process.argv[1]);
+const suffix = [];
+while (!fs.existsSync(dir)) {
+    try { fs.lstatSync(dir); throw new Error("备份路径包含无效链接"); }
+    catch (err) { if (err.code !== "ENOENT") throw err; }
+    suffix.unshift(path.basename(dir));
+    dir = path.dirname(dir);
+}
+console.log(path.join(fs.realpathSync(dir), ...suffix));' -- "$BACKUP_ROOT")
+[ ! -e "$ROOT/backend/microapp.sqlite" ] || fail '此工具仅用于旧版 JSON 项目，SQLite 请使用版本发布备份。'
 case "$BACKUP_ROOT/" in "$ROOT/"*) fail '备份目录必须位于项目工作区之外。' ;; esac
 [ -f "$ROOT/backend/users.json" ] || fail '缺少 users.json，不能按 JSON 模式备份。'
 [ -f "$ROOT/backend/index.js" ] || fail '后端入口不存在。'
@@ -151,8 +162,26 @@ for archive in "$OUT/"*.tar.gz; do
     gzip -t "$archive"
     tar -tzf "$archive" >/dev/null
 done
-tar -dzf "$OUT/project.tar.gz" -C "$ROOT"
-tar -dzf "$OUT/backend-dependencies.tar.gz" -C "$ROOT"
+if [[ "$(tar --version)" == *bsdtar* ]]; then
+    verify="$OUT/archive-check"
+    mkdir "$verify"
+    tar -xzf "$OUT/project.tar.gz" -C "$verify"
+    tar -xzf "$OUT/backend-dependencies.tar.gz" -C "$verify"
+    node -e '
+    const fs = require("fs"), path = require("path");
+    function compare(relative) {
+        const a = path.join(process.argv[1], relative), b = path.join(process.argv[2], relative);
+        const info = fs.lstatSync(b);
+        if (info.isDirectory()) {
+            for (const file of fs.readdirSync(b)) compare(path.join(relative, file));
+        } else if (info.isSymbolicLink() ? fs.readlinkSync(a) !== fs.readlinkSync(b) :
+            !fs.readFileSync(a).equals(fs.readFileSync(b))) throw new Error("归档内容不匹配");
+    }
+    compare("");' "$ROOT" "$verify"
+else
+    tar -dzf "$OUT/project.tar.gz" -C "$ROOT"
+    tar -dzf "$OUT/backend-dependencies.tar.gz" -C "$ROOT"
+fi
 git -C "$ROOT" bundle verify "$OUT/repository.bundle" > "$OUT/bundle-verify.txt" 2>&1
 
 CHECK="$OUT/restore-check"

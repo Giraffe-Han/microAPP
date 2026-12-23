@@ -18,7 +18,7 @@ body {
   /* 主色 */
   --primary-color: #1d1d1f;
   --primary-light: #515154;
-  --accent-color: #0071e3;
+  --accent-color: #1468df;
   --accent-light: #e8f2fc;
 
   /* 功能色 */
@@ -29,18 +29,18 @@ body {
 
   /* 文本 */
   --text-color: #1d1d1f;
-  --text-secondary: #86868b;
+  --text-secondary: #60738a;
   --text-tertiary: #aeaeb2;
 
   /* 边框 & 背景 */
   --border-color: #e5e5e7;
-  --background-color: #f5f5f7;
+  --background-color: #f2f6fb;
   --bg-primary: #ffffff;
-  --bg-sidebar: #fbfbfd;
+  --bg-sidebar: #f8fbff;
 
   /* 卡片 */
-  --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
-  --card-radius: 12px;
+  --card-shadow: 0 6px 22px rgba(35, 71, 115, .06);
+  --card-radius: 18px;
 
   /* 布局 */
   --page-max-width: 520px;
@@ -93,3 +93,44 @@ body {
   text-overflow: ellipsis;
 }
 
+
+/* 首页的浅蓝天空、白色浮层和圆角延伸到列表、表单和工作台。 */
+:root:root {
+  --van-primary-color: var(--accent-color);
+  --van-text-color: #192d46;
+  --van-text-color-2: var(--text-secondary);
+  --van-background: var(--background-color);
+  --van-cell-group-inset-radius: var(--card-radius);
+  --van-button-radius: 14px;
+  --van-nav-bar-title-font-size: 17px;
+  --van-nav-bar-background: rgba(249, 252, 255, .95);
+  --van-tabs-bottom-bar-color: var(--accent-color);
+  --van-cell-vertical-padding: 14px;
+  --van-border-color: #e8eef6;
+}
+#app > :is([class$="-page"], .page, .admin-layout):not(.home-page, .map-select-page),
+#app .admin-content {
+  background: radial-gradient(ellipse 92% 265px at 0 0, #d9efff, transparent),
+              linear-gradient(#eef5ff, #f3f7fc 400px);
+  color: var(--van-text-color);
+}
+#app :is(.chart-card,.metric-card,.form-card,.section-card,.review-card,.case-card,
+  .order-card,.service-group-card,.application-card,.user-card,.filter-card,.log-card,
+  .van-cell-group--inset,.van-tabs__wrap,.study-package-card,.package-card,.card) {
+  border-radius: var(--card-radius);
+  box-shadow: var(--card-shadow);
+}
+#app :is(.chart-card,.form-card,.section-card,.order-card,.service-group-card,.van-cell-group--inset) {
+  background-color: rgba(255,255,255,.96);
+}
+#app .van-nav-bar { backdrop-filter: blur(16px); }
+#app .van-button--primary:not(.van-button--plain,.van-button--disabled) {
+  background: linear-gradient(120deg,#1981ee,#205bd9);
+  border-color: transparent;
+}
+#app .van-button--large { border-radius: 24px; }
+#app .van-tab--active { color: var(--accent-color); font-weight: 600; }
+#app :focus-visible { outline: 3px solid #4185d8; outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  #app .fade-enter-active, #app .fade-leave-active { transition: none; }
+}

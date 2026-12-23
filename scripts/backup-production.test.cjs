@@ -75,7 +75,7 @@ case "$1" in
                 [ "\u0024{BACKUP_FAIL_STATIC:-0}" = 0 ] || exit 9
                 static="$BACKUP_STATIC"
                 if command -v cygpath >/dev/null; then static=$(cygpath -u "$static"); fi
-                tar -czf - -C "$static" . ;;
+                tar -cf - -C "$static" . | gzip -c ;;
             *) exit 1 ;;
         esac ;;
     *) exit 1 ;;

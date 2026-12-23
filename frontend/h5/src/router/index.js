@@ -262,18 +262,6 @@ const routes = [
         meta: { title: '起降场管理' }
       }
     ]
-  },
-  {
-    path: '/games',
-    name: 'Games',
-    component: () => import('@/views/games/Lobby.vue'),
-    meta: { title: 'Fruit Box', showTabbar: false }
-  },
-  {
-    path: '/games/play',
-    name: 'GamesPlay',
-    component: () => import('@/views/games/Play.vue'),
-    meta: { title: 'Fruit Box', showTabbar: false }
   }
 ]
 

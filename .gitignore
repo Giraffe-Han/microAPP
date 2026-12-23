@@ -114,3 +114,6 @@ backend/verify-signature.js
 # Documentation Files
 # ============================================
 docs/files/
+
+*.sqlite
+*.sqlite-*

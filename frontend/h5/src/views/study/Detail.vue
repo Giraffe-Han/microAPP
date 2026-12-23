@@ -89,12 +89,12 @@
             @click="previewShowcase(item)"
           >
             <van-image
-              :src="item.image ? getCompressedImage(item.image, 600) : ''"
+              v-if="item.image"
+              :src="getCompressedImage(item.image, 600)"
               fit="cover"
               width="100%"
               height="140"
               radius="12"
-              lazy-load
             >
               <template #loading>
                 <div class="image-loading">
@@ -313,6 +313,7 @@ const getCompressedImage = (url, width = 800) => {
   const normalizedUrl = normalizeUrl(url)
   // 对于空图片返回空字符串
   if (!normalizedUrl) return ''
+  if (/\.svg(?:$|[?#])/i.test(normalizedUrl) || /^(https?:|data:)/i.test(normalizedUrl)) return normalizedUrl
   // 使用后端压缩接口
   return `/api/image?url=${encodeURIComponent(normalizedUrl)}&width=${width}&quality=75`
 }

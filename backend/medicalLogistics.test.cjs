@@ -410,16 +410,8 @@ function loadSource(relative, mocks, extra = {}, append = '') {
   return sandbox.module.exports;
 }
 function storageHarness(usePg = false, initial = []) {
-  const file = path.join(__dirname, 'medical_orders.json');
-  const files = new Map([[file, JSON.stringify(initial)]]);
-  let pgData = clone(initial), queue = Promise.resolve(), failRename = false;
-  const statements = [], writes = [];
-  const mockFs = {
-    existsSync: name => files.has(name),
-    readFileSync: name => { assert.ok(files.has(name)); return files.get(name); },
-    writeFileSync: (name, text) => { writes.push(name); files.set(name, text); },
-    renameSync: (from, to) => { if (failRename) throw new Error('模拟原子替换失败'); files.set(to, files.get(from)); files.delete(from); }
-  };
+  let pgData = clone(initial), queue = Promise.resolve();
+  const statements = [];
   const pg = {
     USE_POSTGRES: usePg,
     query: async () => ({ rows: [{ data: clone(pgData) }] }),
@@ -440,15 +432,17 @@ function storageHarness(usePg = false, initial = []) {
       return run;
     }
   };
-  mockFs.unlinkSync = name => { if (!files.delete(name)) throw Object.assign(new Error('不存在'), { code: 'ENOENT' }); };
-  const mocks = { fs: mockFs, path, './db/pg': pg, './cache': { cache: {}, CacheKeys: {} }, './logger': { logger: quiet },
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'medical-test-'));
+  const sqlite = require('./db/sqlite').openStore({ DATA_DIR: dir });
+  if (!usePg) sqlite.write('medical_orders', initial);
+  const mocks = { './db/sqlite': { openStore: () => sqlite }, path, './db/pg': pg, './cache': { cache: {}, CacheKeys: {} }, './logger': { logger: quiet },
     './runtimePaths': { resolvePaths: () => ({ DATA_DIR: __dirname, release: false }), isMaintenance: () => false },
-    './atomicJson': { atomicJson: (file, value) => require('./atomicJson').atomicJson(file, value, mockFs) } };
+  };
   const make = () => loadSource('storage.js', mocks);
-  return { storage: make(), make, files, file, statements, writes, setPg: value => { pgData = value; }, setRenameFail: value => { failRename = value; } };
+  return { storage: make(), make, statements, setPg: value => { pgData = value; } };
 }
 for (const pg of [false, true]) {
-  test(`${pg ? 'PG 行锁' : 'JSON 串行原子替换'} 并发变更、回调回滚与失败后继续`, async () => {
+  test(`${pg ? 'PG 行锁' : 'SQLite 事务'} 并发变更、回调回滚与失败后继续`, async () => {
     const h = storageHarness(pg, [order()]);
     await Promise.all(Array.from({ length: 20 }, (_, i) => h.storage.mutateMedicalOrdersDB(orders => { orders.push(order({ id: `new-${i}` })); })));
     assert.equal((await h.storage.readMedicalOrdersDB()).length, 21);
@@ -458,25 +452,10 @@ for (const pg of [false, true]) {
     await h.storage.mutateMedicalOrdersDB(orders => { orders[0].status = 'delivering'; });
     assert.equal((await h.storage.readMedicalOrdersDB())[0].status, 'delivering');
     if (pg) assert.ok(h.statements.some(sql => sql.includes('FOR UPDATE')));
-    else assert.ok(h.writes.every(name => name.endsWith('.tmp')));
   });
 }
 
-test('JSON 损坏、非数组和替换失败不能清空原订单；PG 历史字符串兼容', async () => {
-  const h = storageHarness(false, [order()]);
-  h.files.set(h.file, '{bad');
-  await assert.rejects(h.storage.readMedicalOrdersDB());
-  await assert.rejects(h.storage.mutateMedicalOrdersDB(orders => orders.push(order())));
-  assert.equal(h.files.get(h.file), '{bad');
-  h.files.set(h.file, '{}');
-  await assert.rejects(h.storage.mutateMedicalOrdersDB(() => {}), /格式无效/);
-  h.files.set(h.file, JSON.stringify([order()]));
-  const before = h.files.get(h.file);
-  h.setRenameFail(true);
-  await assert.rejects(h.storage.mutateMedicalOrdersDB(orders => { orders[0].status = 'completed'; }), /替换失败/);
-  assert.equal(h.files.get(h.file), before);
-  h.setRenameFail(false);
-  await h.storage.mutateMedicalOrdersDB(orders => { orders[0].status = 'delivering'; });
+test('PG 历史字符串兼容与格式校验', async () => {
   const p = storageHarness(true);
   p.setPg(JSON.stringify([order()]));
   await p.storage.mutateMedicalOrdersDB(orders => { orders[0].status = 'delivering'; });

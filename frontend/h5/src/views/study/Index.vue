@@ -14,7 +14,7 @@
       <div class="header-content">
         <van-icon name="/icons/study.svg" size="48" color="#ffffff" />
         <h1 class="header-title">低空研学</h1>
-        <p class="header-subtitle">请选择研学点位，开启飞行探索之旅</p>
+        <p class="header-subtitle">选择研学点位，查看课程与场馆信息</p>
       </div>
     </div>
 
@@ -25,7 +25,9 @@
         class="location-card"
         @click="goToLocation(loc)"
       >
-        <div class="loc-cover" :style="coverStyle(loc)">
+        <div class="loc-cover">
+          <img v-if="loc.cover && !loc.failed" :src="normalizeUrl(loc.cover)" alt="" @error="loc.failed = true" />
+          <img v-else :src="loc.key === 'zhennan' ? '/uploads/1768188435669-984724112.jpeg' : '/api/service-covers/9.webp'" alt="" />
           <div class="loc-mask" />
           <span class="loc-tag">{{ loc.tag }}</span>
         </div>
@@ -95,17 +97,6 @@ const normalizeUrl = (url) => {
   return `/${url}`
 }
 
-const coverStyle = (loc) => {
-  if (loc.cover) {
-    return {
-      backgroundImage: `url(${normalizeUrl(loc.cover)})`,
-      backgroundSize: 'cover',
-      backgroundPosition: 'center'
-    }
-  }
-  return { background: 'linear-gradient(135deg, #06b6d4 0%, #2563eb 100%)' }
-}
-
 onMounted(async () => {
   try {
     const res = await axios.get('/api/services/config')
@@ -150,14 +141,14 @@ const goToLocation = (loc) => {
 
 .page-header {
   position: relative;
-  height: 200px;
+  height: 164px;
   overflow: hidden;
 }
 
 .header-bg {
   position: absolute;
   inset: 0;
-  background: linear-gradient(135deg, #06b6d4 0%, #2563eb 100%);
+  background: linear-gradient(125deg, #113769, #1868c3 55%, #43bcca);
 }
 
 .header-bg::after {
@@ -220,7 +211,12 @@ const goToLocation = (loc) => {
 
 .loc-cover {
   position: relative;
-  height: 120px;
+  height: clamp(124px, 38vw, 192px);
+}
+.loc-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
 }
 
 .loc-mask {

@@ -76,7 +76,7 @@
 
       <!-- 用户管理（只读；角色与数据范围请在 H5 后台「用户管理」中调整） -->
       <view v-if="activeTab === 'users'" class="data-list">
-        <view class="tip">角色与数据范围请在网页版后台「用户管理」中调整</view>
+        <button v-if="canAssign" type="primary" @tap="editAccess(null)">创建管理员</button>
         <view v-if="users.length === 0" class="empty">暂无用户数据</view>
         <view 
           v-for="u in users" 
@@ -91,12 +91,41 @@
                 <text class="role-tag" :class="roleTagClass(u)">{{ u.roleLabel || '用户' }}</text>
               </view>
               <view class="user-phone">{{ u.phone || u.username }}</view>
+              <button v-if="canAssign && u.manageable" size="mini" @tap="editAccess(u)">分配权限</button>
             </view>
           </view>
         </view>
       </view>
     </view>
 
+    <view v-if="editor" class="modal">
+      <view class="modal-content">
+        <view class="modal-title">{{ editor.id ? editor.name + ' · 分配权限' : '创建管理员' }}</view>
+        <scroll-view scroll-y style="height: 52vh">
+          <input v-if="!editor.id" v-model="editor.account" placeholder="用户名或手机号（4–32 位）" maxlength="32" />
+          <view class="access-heading">角色</view>
+          <button v-for="r in roles" :key="r.role" size="mini" :type="editor.role === r.role ? 'primary' : 'default'" @tap="selectRole(r)">{{ r.label }}</button>
+          <view v-if="editor.role === 'service_admin'">
+            <view class="access-heading">负责服务</view>
+            <checkbox-group @change="editor.serviceScopes = $event.detail.value">
+              <label v-for="item in catalog.services" :key="item.id" class="access-row">
+                <checkbox :value="item.id" :checked="editor.serviceScopes.includes(item.id)" />{{ item.name }}
+              </label>
+            </checkbox-group>
+          </view>
+          <view v-if="editor.role !== 'user'">
+            <view v-for="group in catalog.permissions" :key="group.label">
+              <view class="access-heading">{{ group.label }}</view>
+              <view v-for="p in group.permissions" :key="p.key" class="access-row" @tap="toggleAccess(p)">
+                <text>{{ editor.permissions.includes(p.key) ? '✓' : '○' }}</text>{{ p.label }}
+              </view>
+            </view>
+          </view>
+        </scroll-view>
+        <button type="primary" :loading="savingAccess" :disabled="savingAccess" @tap="saveAccess">保存</button>
+        <button class="close-btn" :disabled="savingAccess" @tap="editor = null">取消</button>
+      </view>
+    </view>
     <!-- 订单操作弹窗 -->
     <view class="modal" v-if="showModal" @tap="showModal = false">
       <view class="modal-content" @tap.stop>
@@ -204,6 +233,61 @@ const fetchOrders = async () => {
   }
 }
 
+const canAssign = computed(() => currentUser.value?.role === 'root' && hasPermission(currentUser.value, 'role:assign'))
+const catalog = ref(null)
+const editor = ref(null)
+const savingAccess = ref(false)
+const roles = computed(() => (catalog.value?.assignable || []).filter(r =>
+  (!r.legacy || r.role === editor.value?.original) && (editor.value?.id || r.role !== 'user')))
+function selectRole(r) {
+  editor.value.role = r.role
+  editor.value.permissions = [...r.defaultPermissions]
+}
+async function editAccess(user) {
+  try {
+    const res = await request({ url: '/api/admin/roles' })
+    if (!res.success) throw new Error(res.message)
+    catalog.value = res.data
+    editor.value = { id: user?.id, name: user?.name || user?.username, original: user?.role,
+      account: '', role: user?.role, permissions: [...(user?.permissions || [])],
+      serviceScopes: (user?.serviceScopes || []).map(String) }
+    if (!user) selectRole(roles.value.find(r => r.role === 'service_admin') || roles.value[0])
+  } catch {
+    editor.value = null
+    uni.showToast({ title: '权限加载失败，请重试', icon: 'none' })
+  }
+}
+function toggleAccess(p) {
+  if (!p.grantable) return
+  const selected = new Set(editor.value.permissions)
+  if (selected.delete(p.key)) {
+    for (const group of catalog.value.permissions) {
+      for (const item of group.permissions) if (item.implies?.includes(p.key)) selected.delete(item.key)
+    }
+  } else {
+    selected.add(p.key)
+    for (const key of p.implies || []) selected.add(key)
+  }
+  editor.value.permissions = [...selected]
+}
+async function saveAccess() {
+  if (savingAccess.value) return
+  savingAccess.value = true
+  try {
+    const { id, account, role, permissions, serviceScopes } = editor.value
+    if (role === 'admin' && !(await uni.showModal({ title: '确认授权', content: '平台管理员可以访问全部服务范围。' })).confirm) return
+    const res = await request({ url: id ? '/api/admin/users/' + id + '/role' : '/api/admin/users',
+      method: 'POST', data: { account: account.trim(), role, permissions, serviceScopes } })
+    if (!res.success) throw new Error(res.message)
+    editor.value = null
+    if (id) uni.showToast({ title: '权限已更新' })
+    else uni.showModal({ title: '已创建管理员', content: '临时密码仅显示一次，首次登录须修改。\\n' + res.password, showCancel: false })
+    await fetchUsers()
+  } catch (error) {
+    uni.showToast({ title: error.message || '保存失败', icon: 'none' })
+  } finally { savingAccess.value = false }
+}
+
 const fetchUsers = async () => {
   try {
     const res = await request({ url: '/api/admin/users' })
@@ -266,6 +350,9 @@ const updateStatus = async (newStatus) => {
 </script>
 
 <style scoped>
+.access-heading { margin: 18px 0 8px; font-weight: 600; text-align: left; }
+.access-row { display: flex; gap: 10px; align-items: center; min-height: 42px; }
+.access-row text { color: #1468df; width: 22px; }
 .admin-page { min-height: 100vh; background: #f7f8fa; }
 .tab-header { display: flex; background: #fff; position: sticky; top: 0; z-index: 10; border-bottom: 1px solid #eee; }
 .tab-item { flex: 1; text-align: center; padding: 14px 0; font-size: 14px; color: #646566; position: relative; }

@@ -1,75 +1,31 @@
-require('dotenv').config({ path: require('path').join(__dirname, '..', '.env') });
-
-const fs = require('fs');
-const path = require('path');
-const { USE_POSTGRES, ensureJsonStoreTable, query } = require('./pg');
-
-// 与 storage.js 中的 JSON_KEYS / 文件映射保持一致
-const DATA_KEYS = {
-    users: path.join(__dirname, '..', 'users.json'),
-    cases: path.join(__dirname, '..', 'cases.json'),
-    case_categories: path.join(__dirname, '..', 'case_categories.json'),
-    applications: path.join(__dirname, '..', 'data.json'),
-    services_config: path.join(__dirname, '..', 'services_config.json'),
-    reviews: path.join(__dirname, '..', 'reviews.json'),
-    medical_orders: path.join(__dirname, '..', 'medical_orders.json'),
-    medical_certifications: path.join(__dirname, '..', 'medical_certifications.json'),
-    medical_pads: path.join(__dirname, '..', 'medical_pads.json'),
-    medical_contacts: path.join(__dirname, '..', 'medical_contacts.json'),
-    medical_ratings: path.join(__dirname, '..', 'medical_ratings.json'),
-    medical_sms_logs: path.join(__dirname, '..', 'medical_sms_logs.json')
-};
-
-// services_config 是对象，其余都是数组
-const OBJECT_KEYS = new Set(['services_config']);
-
-function readJsonFile(filePath, fallback) {
-    try {
-        if (!fs.existsSync(filePath)) return fallback;
-        const raw = fs.readFileSync(filePath, 'utf-8');
-        return JSON.parse(raw);
-    } catch (err) {
-        console.error(`[migrate] Failed to read ${filePath}:`, err);
-        return fallback;
-    }
-}
-
-async function upsertJsonStore(key, data) {
-    // pg 库会把 JS 数组序列化成 Postgres 数组字面量，导致 JSONB 解析失败，
-    // 因此统一 JSON.stringify 后显式转换为 jsonb（单次序列化，不会存成字符串）
-    await query(
-        `
-        INSERT INTO json_store (key, data, updated_at)
-        VALUES ($1, $2::jsonb, NOW())
-        ON CONFLICT (key)
-        DO UPDATE SET data = EXCLUDED.data, updated_at = NOW();
-        `,
-        [key, JSON.stringify(data)]
-    );
-}
+// 仅向空 PostgreSQL 库迁移已校验的 SQLite 快照，避免用过期 JSON 覆盖线上记录。
+const fs = require('node:fs');
+const path = require('node:path');
+const { loadEnvironment, resolvePaths } = require('../runtimePaths');
+loadEnvironment();
+const { USE_POSTGRES, ensureJsonStoreTable, withTransaction } = require('./pg');
+const { openStore, tables } = require('./sqlite');
 
 async function migrate() {
-    if (!USE_POSTGRES) {
-        console.error('[migrate] USE_POSTGRES is not enabled. Aborting.');
-        process.exit(1);
+    const paths = resolvePaths();
+    if (!USE_POSTGRES || !fs.existsSync(path.join(paths.DATA_DIR, 'microapp.sqlite'))) {
+        throw new Error('请先初始化 SQLite，停写后设置 USE_POSTGRES=1 并配置 PostgreSQL 连接');
     }
-
-    await ensureJsonStoreTable();
-
-    for (const [key, filePath] of Object.entries(DATA_KEYS)) {
-        const fallback = OBJECT_KEYS.has(key) ? {} : [];
-        const data = readJsonFile(filePath, fallback);
-        await upsertJsonStore(key, data);
-        const count = Array.isArray(data) ? `${data.length} 条` : '对象';
-        console.log(`[migrate] ${key} -> 已写入 (${count})`);
-    }
-
-    console.log('[migrate] PostgreSQL json_store 迁移完成。');
-    process.exit(0);
+    const source = openStore(paths);
+    try {
+        await ensureJsonStoreTable();
+        await withTransaction(async client => {
+            await client.query('LOCK TABLE json_store IN EXCLUSIVE MODE');
+            if ((await client.query('SELECT 1 FROM json_store LIMIT 1')).rowCount) throw new Error('目标库已有记录，拒绝覆盖');
+            for (const key of tables) {
+                const data = JSON.stringify(source.read(key));
+                const result = await client.query('INSERT INTO json_store(key,data) VALUES ($1,$2::jsonb) RETURNING data', [key, data]);
+                require('node:assert/strict').deepEqual(result.rows[0].data, JSON.parse(data));
+            }
+        });
+    } finally { source.close(); }
 }
-
-migrate().catch(err => {
-    console.error('[migrate] Failed:', err);
+migrate().then(() => process.exit(0), err => {
+    console.error('迁移失败', err.code || err.name);
     process.exit(1);
 });
-

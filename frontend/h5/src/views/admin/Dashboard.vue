@@ -1,5 +1,13 @@
 <template>
   <div class="dashboard">
+    <section v-if="isRoot" class="admin-access">
+      <div>
+        <h2>管理员与权限</h2>
+        <p>创建后台账号，按岗位分配功能和服务范围。</p>
+      </div>
+      <van-button round plain type="primary" to="/admin/users?scope=backend">分配权限</van-button>
+      <van-button round type="primary" icon="plus" to="/admin/users?action=create">创建管理员</van-button>
+    </section>
     <!-- Metric Cards -->
     <div class="metrics-grid">
       <MetricCard label="总订单" :value="stats.overview.totalOrders" :sub="roleLabel + '申请'" />
@@ -14,29 +22,34 @@
     <div class="charts-row">
       <div class="chart-card" :class="showCompetition ? 'chart-wide' : 'chart-full'">
         <h3 class="chart-title">订单趋势（近14天）</h3>
-        <v-chart :option="trendOption" autoresize class="chart" />
+        <v-chart v-if="stats.orderTrend.some(point => point.count)" :option="trendOption" autoresize class="chart" />
+        <div v-else class="chart-empty"><van-icon name="chart-trending-o" size="30" />近 14 天暂无订单</div>
       </div>
       <div v-if="showCompetition" class="chart-card chart-narrow">
         <h3 class="chart-title">赛事报名分布</h3>
-        <v-chart :option="pieOption" autoresize class="chart" />
+        <v-chart v-if="stats.overview.totalCompetition" :option="pieOption" autoresize class="chart" />
+        <div v-else class="chart-empty"><van-icon name="chart-trending-o" size="30" />暂无赛事报名</div>
       </div>
     </div>
 
     <div class="charts-row" v-if="showUsers">
       <div class="chart-card chart-wide">
         <h3 class="chart-title">用户增长</h3>
-        <v-chart :option="userGrowthOption" autoresize class="chart" />
+        <v-chart v-if="stats.userGrowth.some(point => point.count)" :option="userGrowthOption" autoresize class="chart" />
+        <div v-else class="chart-empty"><van-icon name="chart-trending-o" size="30" />本期暂无新增用户</div>
       </div>
       <div class="chart-card chart-narrow">
         <h3 class="chart-title">订单状态分布</h3>
-        <v-chart :option="statusOption" autoresize class="chart" />
+        <v-chart v-if="stats.overview.totalOrders" :option="statusOption" autoresize class="chart" />
+        <div v-else class="chart-empty"><van-icon name="chart-trending-o" size="30" />暂无订单</div>
       </div>
     </div>
 
     <div class="charts-row" v-if="!showUsers">
       <div class="chart-card chart-full">
         <h3 class="chart-title">订单状态分布</h3>
-        <v-chart :option="statusOption" autoresize class="chart" />
+        <v-chart v-if="stats.overview.totalOrders" :option="statusOption" autoresize class="chart" />
+        <div v-else class="chart-empty"><van-icon name="chart-trending-o" size="30" />暂无订单</div>
       </div>
     </div>
   </div>
@@ -59,7 +72,7 @@ import { showFailToast } from 'vant'
 import MetricCard from './components/MetricCard.vue'
 import { useAuth } from './composables/useAuth'
 
-const { user, isAdmin, hasPermission, canAccessService } = useAuth()
+const { user, isRoot, isAdmin, hasPermission, canAccessService } = useAuth()
 
 const SCOPE_LABELS = { '9': '研学', '13': '赛事' }
 
@@ -98,7 +111,7 @@ const COLORS = {
   red: '#ff3b30',
   purple: '#5856d6',
   teal: '#5ac8fa',
-  gray: '#86868b'
+  gray: '#63768e'
 }
 
 const trendOption = computed(() => ({
@@ -108,14 +121,14 @@ const trendOption = computed(() => ({
     type: 'category',
     data: stats.value.orderTrend.map(d => d.date.slice(5)),
     axisLine: { lineStyle: { color: '#e5e5e7' } },
-    axisLabel: { color: '#86868b', fontSize: 11 },
+    axisLabel: { color: '#63768e', fontSize: 11 },
     axisTick: { show: false }
   },
   yAxis: {
     type: 'value',
     minInterval: 1,
     splitLine: { lineStyle: { color: '#f0f0f2' } },
-    axisLabel: { color: '#86868b', fontSize: 11 }
+    axisLabel: { color: '#63768e', fontSize: 11 }
   },
   series: [{
     data: stats.value.orderTrend.map(d => d.count),
@@ -141,7 +154,7 @@ const pieOption = computed(() => {
   const r = stats.value.competitionByRole
   return {
     tooltip: { trigger: 'item' },
-    legend: { bottom: 0, textStyle: { color: '#86868b', fontSize: 11 } },
+    legend: { bottom: 0, textStyle: { color: '#63768e', fontSize: 11 } },
     series: [{
       type: 'pie',
       radius: ['45%', '70%'],
@@ -165,20 +178,20 @@ const userGrowthOption = computed(() => ({
     type: 'category',
     data: stats.value.userGrowth.map(d => d.month.slice(5) + '月'),
     axisLine: { lineStyle: { color: '#e5e5e7' } },
-    axisLabel: { color: '#86868b', fontSize: 11 },
+    axisLabel: { color: '#63768e', fontSize: 11 },
     axisTick: { show: false }
   },
   yAxis: {
     type: 'value',
     minInterval: 1,
     splitLine: { lineStyle: { color: '#f0f0f2' } },
-    axisLabel: { color: '#86868b', fontSize: 11 }
+    axisLabel: { color: '#63768e', fontSize: 11 }
   },
   series: [{
     data: stats.value.userGrowth.map(d => d.count),
     type: 'bar',
-    barWidth: '50%',
-    itemStyle: { color: COLORS.teal, borderRadius: [4, 4, 0, 0] }
+    barMaxWidth: 36,
+    itemStyle: { color: COLORS.blue, borderRadius: [7, 7, 0, 0] }
   }]
 }))
 
@@ -192,7 +205,7 @@ const statusOption = computed(() => {
   const dist = stats.value.statusDist
   return {
     tooltip: { trigger: 'item' },
-    legend: { bottom: 0, textStyle: { color: '#86868b', fontSize: 11 } },
+    legend: { bottom: 0, textStyle: { color: '#63768e', fontSize: 11 } },
     series: [{
       type: 'pie',
       radius: ['45%', '70%'],
@@ -223,6 +236,22 @@ onMounted(fetchStats)
 </script>
 
 <style scoped>
+.admin-access {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 22px;
+  margin-bottom: 18px;
+  border-radius: 20px;
+  background: radial-gradient(circle at 0 0, #ddf5ff, transparent 55%), linear-gradient(120deg, white, #eef3ff);
+}
+.admin-access div { flex: 1 1 240px; }
+.admin-access h2 { font-size: 20px; }
+.admin-access p { color: #485d75; font-size: 14px; margin-top: 6px; }
+@media (max-width: 540px) {
+  .admin-access .van-button { flex: 1; padding: 0 8px; }
+}
 .dashboard {
   max-width: 1200px;
   margin: 0 auto;
@@ -261,8 +290,11 @@ onMounted(fetchStats)
   box-shadow: var(--card-shadow, 0 1px 3px rgba(0, 0, 0, 0.08));
 }
 
+.chart-empty { display: grid; place-content: center; justify-items: center; gap: 10px; height: 156px; background: linear-gradient(#f4f9fe,#fff); border-radius: 14px; color:#60758d; font-size: 13px; }
+.chart-empty .van-icon { color: #7da7d3; }
+.chart-card { min-width: 0; }
 .chart-title {
-  font-size: 14px;
+  font-size: 16px;
   font-weight: 600;
   color: var(--text-color, #1d1d1f);
   margin: 0 0 12px 0;

@@ -1,7 +1,7 @@
 <template>
   <aside class="admin-sidebar" :class="{ open: modelValue }">
     <div class="sidebar-brand">
-      <span class="brand-text">后台管理</span>
+      <van-icon name="guide-o" size="22" color="#1468df" /><span class="brand-text">低空服务后台</span>
     </div>
 
     <nav class="sidebar-nav">
@@ -66,6 +66,7 @@ const isActive = (path) => route.path === path
 }
 
 .sidebar-brand {
+  gap: 8px;
   height: var(--admin-header-height, 56px);
   display: flex;
   align-items: center;
