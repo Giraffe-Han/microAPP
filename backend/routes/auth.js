@@ -135,7 +135,7 @@ router.post('/login', sanitizeBody, requireFields('password'), asyncHandler(asyn
     return u;
   });
 
-  await writeUsersDB(updatedUsers);
+  await writeUsersDB(updatedUsers, users);
 
   logger.info('User logged in', { userId: user.id, role: user.role });
 
@@ -278,7 +278,7 @@ router.post('/refresh', asyncHandler(async (req, res) => {
       return u;
     });
 
-    await writeUsersDB(updatedUsers);
+    await writeUsersDB(updatedUsers, users);
 
     res.json({
       success: true,
@@ -306,7 +306,7 @@ router.post('/logout', authRequired, asyncHandler(async (req, res) => {
     return u;
   });
 
-  await writeUsersDB(updatedUsers);
+  await writeUsersDB(updatedUsers, users);
 
   logger.info('User logged out', { userId: req.user.id });
 
@@ -389,7 +389,7 @@ router.post('/sso/verify', asyncHandler(async (req, res) => {
       return u;
     });
 
-    await writeUsersDB(updatedUsers);
+    await writeUsersDB(updatedUsers, users);
 
     res.json({
       success: true,
@@ -505,7 +505,7 @@ router.get('/wechat-oauth/callback', asyncHandler(async (req, res) => {
       return u;
     });
 
-    await writeUsersDB(updatedUsers);
+    await writeUsersDB(updatedUsers, users);
 
     // 5. 重定向到前端页面,携带token和用户信息
     const redirectPath = state && state !== 'home' ? state : 'home';
@@ -592,7 +592,7 @@ router.post('/wx-login', asyncHandler(async (req, res) => {
     return u;
   });
 
-  await writeUsersDB(updatedUsers);
+  await writeUsersDB(updatedUsers, users);
 
   res.json({
     success: true,

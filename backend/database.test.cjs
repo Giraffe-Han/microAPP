@@ -52,6 +52,44 @@ test('14 类旧数据首次迁移，重启忽略旧文件，拒绝并发覆盖',
   c.close();
 });
 
+test('用户列表经 map 生成新数组后仍拒绝覆盖并发权限变更', t => {
+  const DATA_DIR = fixture();
+  const a = openStore({ DATA_DIR });
+  const b = openStore({ DATA_DIR });
+  t.after(() => { a.close(); b.close(); fs.rmSync(DATA_DIR, { recursive: true }); });
+  a.write('users', [{ id: 'u', role: 'admin' }]);
+  const original = a.read('users');
+  const concurrent = b.read('users');
+  concurrent[0].role = 'user';
+  b.write('users', concurrent);
+  const update = rows => rows.map(u => ({ ...u, name: 'changed' }));
+  assert.throws(() => a.write('users', update(original), original), /刷新/);
+  const fresh = a.read('users');
+  a.write('users', update(fresh), fresh);
+  assert.deepEqual(b.read('users'), [{ id: 'u', role: 'user', name: 'changed' }]);
+});
+
+test('首次建库发布失败不会留下半成品，重试可用', t => {
+  const DATA_DIR = fixture();
+  t.after(() => fs.rmSync(DATA_DIR, { recursive: true }));
+  const link = t.mock.method(fs, 'linkSync', () => { throw new Error('模拟发布失败'); });
+  assert.throws(() => openStore({ DATA_DIR }), /模拟发布失败/);
+  link.mock.restore();
+  assert.deepEqual(fs.readdirSync(DATA_DIR), []);
+  const db = openStore({ DATA_DIR });
+  assert.ok(db.read('services_config')._home);
+  db.close();
+});
+
+test('已有零字节文件不自动覆盖', t => {
+  const DATA_DIR = fixture();
+  t.after(() => fs.rmSync(DATA_DIR, { recursive: true }));
+  const file = path.join(DATA_DIR, 'microapp.sqlite');
+  fs.writeFileSync(file, '');
+  assert.throws(() => openStore({ DATA_DIR }), /禁止自动覆盖/);
+  assert.equal(fs.statSync(file).size, 0);
+});
+
 test('root 创建管理员、首次改密门禁、权限变更立即生效、禁止创建 root', async t => {
   const dir = fixture();
   Object.assign(process.env, { DATA_DIR: dir, LOG_DIR: dir, USE_POSTGRES: '0', RELEASE_MODE: '0',

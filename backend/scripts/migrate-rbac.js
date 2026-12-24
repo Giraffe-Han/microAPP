@@ -129,7 +129,7 @@ async function main() {
   console.log(`\n已备份原始数据：${backupFile}`);
 
   const next = results.map(r => r.user);
-  if (!await writeUsersDB(next)) {
+  if (!await writeUsersDB(next, users)) {
     throw new Error('写入用户数据失败，原始数据未改动（备份见上）');
   }
 

@@ -35,9 +35,26 @@ function importLegacy(dir, release) {
 function openStore({ DATA_DIR, release }) {
     const file = path.join(DATA_DIR, 'microapp.sqlite');
     const exists = fs.existsSync(file);
-    if (exists && !fs.lstatSync(file).isFile()) throw new Error('数据库路径无效');
-    const source = exists ? null : importLegacy(DATA_DIR, release);
-    if (!exists) fs.closeSync(fs.openSync(file, 'wx', 0o600));
+    if (!exists) {
+        const source = importLegacy(DATA_DIR, release);
+        // 首次建库先校验再发布。并发启动时只允许一个进程创建正式文件。
+        const dir = fs.mkdtempSync(path.join(DATA_DIR, '.sqlite-init-'));
+        const temp = path.join(dir, 'microapp.sqlite');
+        try {
+            fs.closeSync(fs.openSync(temp, 'wx', 0o600));
+            connect(temp, source).close();
+            try { fs.linkSync(temp, file); }
+            catch (error) { if (error.code !== 'EEXIST') throw error; }
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
+    }
+    const info = fs.lstatSync(file);
+    if (!info.isFile() || !info.size) throw new Error('数据库文件异常，请检查备份，禁止自动覆盖');
+    return connect(file);
+}
+
+function connect(file, source) {
     const db = new DatabaseSync(file);
     const versions = new WeakMap();
     function transaction(fn) {
@@ -99,9 +116,11 @@ function openStore({ DATA_DIR, release }) {
     }
     return {
         read,
-        write(table, data) {
+        write(table, data, snapshot = data) {
             return transaction(() => {
-                if (versions.has(data) && versions.get(data) !== version(table))
+                // map / 展开创建的新数组需要关联原始读取版本。
+                if ((snapshot !== data && !versions.has(snapshot)) ||
+                    (versions.has(snapshot) && versions.get(snapshot) !== version(table)))
                     throw new Error('数据已更新，请刷新重试');
                 replace(table, data);
                 versions.set(data, version(table));

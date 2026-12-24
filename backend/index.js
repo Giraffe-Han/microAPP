@@ -480,7 +480,7 @@ async function handleLogin(req, res) {
             next.mustChangePassword = true;
             next.mustChangePasswordReason = 'weak_password';
         }
-        await writeUsersDB(users.map(u => (u.id === user.id ? next : u)));
+        await writeUsersDB(users.map(u => (u.id === user.id ? next : u)), users);
 
         if (isBackendAccount(user)) {
             audit(req, 'auth.login', { actor: user, targetType: 'user', targetId: user.id });
@@ -565,7 +565,7 @@ app.post('/api/sso/login', async (req, res) => {
             }
             return u;
         });
-        await writeUsersDB(updatedUsers);
+        await writeUsersDB(updatedUsers, users);
 
         res.json({ success: true, user: sanitizeUser(user), ...tokens });
     } catch (err) {
@@ -714,7 +714,7 @@ app.post('/api/auth/register', sanitizeBody, rateLimit({ windowMs: 15 * 60 * 100
             }
             return u;
         });
-        await writeUsersDB(updatedUsers);
+        await writeUsersDB(updatedUsers, users);
         res.json({ success: true, user: sanitizeUser(newUser), ...tokens });
     } else {
         res.status(500).json({ success: false, message: 'Failed to create user' });
@@ -849,7 +849,7 @@ app.post('/api/auth/logout', authRequired, async (req, res) => {
         }
         return u;
     });
-    await writeUsersDB(updatedUsers);
+    await writeUsersDB(updatedUsers, users);
     res.json({ success: true });
 });
 
@@ -913,7 +913,7 @@ app.post('/api/auth/wx-login', async (req, res) => {
             }
             return u;
         });
-        await writeUsersDB(updatedUsers);
+        await writeUsersDB(updatedUsers, users);
 
         res.json({ success: true, user: sanitizeUser(user), isNewUser, ...tokens });
     } catch (err) {
@@ -961,7 +961,7 @@ app.post('/api/auth/wx-phone', authRequired, async (req, res) => {
             }
             return u;
         });
-        await writeUsersDB(updatedUsers);
+        await writeUsersDB(updatedUsers, users);
 
         const updatedUser = updatedUsers.find(u => u.id === req.user.id);
         res.json({ success: true, user: sanitizeUser(updatedUser), phone: phoneNumber });
@@ -1077,7 +1077,7 @@ app.get('/api/auth/wechat-oauth/callback', async (req, res) => {
             }
             return u;
         });
-        await writeUsersDB(updatedUsers);
+        await writeUsersDB(updatedUsers, users);
 
         // 5. 重定向到前端页面，携带token和用户信息
         // Express 已解码 query，不再次 decode；回调也必须重新检查同源。
