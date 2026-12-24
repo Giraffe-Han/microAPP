@@ -50,9 +50,9 @@ async function readCollection(key, fallback) {
     return data;
 }
 
-async function writeCollection(key, data) {
+async function writeCollection(key, data, snapshot) {
     if (isMaintenance(runtime)) throw new Error('维护期间禁止业务写入');
-    if (!USE_POSTGRES) return localStore().write(key, data);
+    if (!USE_POSTGRES) return localStore().write(key, data, snapshot);
 
     // pg 库会把 JS 数组序列化成 Postgres 数组字面量，导致 JSONB 解析失败，
     // 因此统一 JSON.stringify 后显式转换为 jsonb（单次序列化，不会存成字符串）
@@ -72,8 +72,8 @@ async function readUsersDB() {
     return readCollection(TABLES.users, []);
 }
 
-async function writeUsersDB(data) {
-    return writeCollection(TABLES.users, data);
+async function writeUsersDB(data, snapshot) {
+    return writeCollection(TABLES.users, data, snapshot);
 }
 
 async function readCasesDB() {

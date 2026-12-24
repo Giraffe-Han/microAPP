@@ -141,7 +141,7 @@ async function main() {
     console.log(`已备份原始数据：${backupFile}`);
 
     const next = existing ? users.map((u, i) => (i === index ? target : u)) : [...users, target];
-    if (!await writeUsersDB(next)) {
+    if (!await writeUsersDB(next, users)) {
       throw new Error('写入用户数据失败');
     }
 
